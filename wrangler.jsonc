@@ -1,7 +1,8 @@
 {
-  "name": "bmw-car-club-catalunya",
-  "compatibility_date": "2026-11-19",
-  "assets": {
-    "directory": "./public"
-  }
+ "name":"bmw-car-club-catalunya",
+ "compatibility_date":"2026-11-19",
+ "main":"worker.mjs",
+ "assets":{"directory":"./public","run_worker_first":["/api/*"]},
+ "durable_objects":{"bindings":[{"name":"CLUB","class_name":"Club"}]},
+ "migrations":[{"tag":"bmw-v1","new_sqlite_classes":["Club"]}]
 }
