@@ -19,7 +19,7 @@ export class Club {
   const get=key=>db.kv.get(key);
   if(!post&&path==='/api/texts')return reply(get('texts')||{});
   const key=this.env.BMW_ADMIN_KEY;
-  if(!key||key.length<20)return reply({},503);
+  if(!key||Array.from(key.trim()).length<12)return reply({},503);
   const id=req.headers.get('Cookie')?.match(/(?:^|; *)__Host-bmw=([a-f0-9-]{36})(?:;|$)/)?.[1];
   const fingerprint=String(await hash(key));
   let data;
