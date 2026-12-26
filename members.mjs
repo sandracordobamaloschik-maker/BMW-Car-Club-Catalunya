@@ -45,6 +45,34 @@ export async function manage(ctx,req,data,session){
  if(req.method==='GET')return out(db('SELECT num,name,secret IS NOT NULL AS active,version FROM members ORDER BY name COLLATE NOCASE,num'));
  const num=normalize(data?.num),name=typeof data?.name==='string'?data.name.trim():'';
  const action=data?.action;
+ if(action==='profile'||action==='edit'){
+  if(!/^[A-Z0-9-]{1,24}$/.test(num))return out({},400);
+  db('CREATE TABLE IF NOT EXISTS member_profiles (num TEXT PRIMARY KEY, detail TEXT NOT NULL)');
+  const [row]=db('SELECT m.name,m.version,p.detail FROM members m LEFT JOIN member_profiles p ON p.num=m.num WHERE m.num=?',num);
+  if(!row)return out({},404);
+  if(action==='profile')return out({num,name:row.name,version:row.version,fields:JSON.parse(row.detail||'{}')});
+  if(row.version!==data.version)return out({},409);
+  if(!name||name.length>80||!data.fields)return out({},400);
+  const fields={};
+  for(const [k,max] of Object.entries({email:254,phone:32,doc:24,birth:10,address:180,zip:16,city:100,province:100,vehicles:800,joined:10,left:10,dues:12,status:12})){
+   const v=data.fields[k];
+   if(typeof v!=='string'||v.length>max)return out({},400);
+   fields[k]=v.trim();
+  }
+  for(const d of [fields.birth,fields.joined,fields.left]){
+   if(d&&(!/^\d{4}-\d\d-\d\d$/.test(d)||isNaN(Date.parse(d))||new Date(d).toISOString().slice(0,10)!==d))return out({},400);
+  }
+  if((fields.left&&fields.joined&&fields.left<fields.joined)||
+     (fields.email&&!/^[^\s@]+@[^\s@]+$/.test(fields.email))||
+     !['','paid','pending','exempt'].includes(fields.dues)||
+     !['','active','inactive'].includes(fields.status))return out({},400);
+  ctx.storage.transactionSync(()=>{
+   db('UPDATE members SET name=?,version=version+1 WHERE num=?',name,num);
+   db('INSERT OR REPLACE INTO member_profiles(num,detail) VALUES(?,?)',num,JSON.stringify(fields));
+  });
+  return out({num});
+ }
+
  if(!/^[A-Z0-9-]{1,24}$/.test(num)||!['add','renew','disable'].includes(action))return out({},400);
  const key=action==='disable'?null:random();
  const secret=key?await digest(num+'|'+key):null;
