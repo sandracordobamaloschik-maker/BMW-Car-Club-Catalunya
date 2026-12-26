@@ -1,3 +1,4 @@
+import {member,manage} from './members.mjs';
 const cookie='__Host-bmw', ttl=1800;
 const hash=async s=>new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));
 const reply=(body,status=200,token)=>Response.json(body,{status,headers:{
@@ -27,6 +28,7 @@ export class Club {
    if(Number(req.headers.get('content-length')||0)>24000)return reply({},413);
    try{data=await req.json()}catch{return reply({},400)}
   }
+  if(path.startsWith('/api/member/'))return member(this.ctx,req,path,data);
   if(post&&path==='/api/login'){
    const attempt=await hash(typeof data?.key==='string'?data.key:'');
    const expected=await hash(key);
@@ -43,6 +45,7 @@ export class Club {
   }
   const session=get('session');
   if(!session||session.token!==id||session.until<=Date.now()||session.fingerprint!==fingerprint)return reply({},401,'');
+  if(path==='/api/members')return manage(this.ctx,req,data,session);
   if(!post&&path==='/api/session')return reply({until:session.until});
   if(post&&path==='/api/logout'){db.kv.delete('session');return reply({},200,'')}
   if(post&&path==='/api/save'){
