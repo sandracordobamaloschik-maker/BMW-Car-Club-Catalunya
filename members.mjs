@@ -15,6 +15,22 @@ function database(ctx){
  sql.exec('CREATE TABLE IF NOT EXISTS members (num TEXT PRIMARY KEY, name TEXT NOT NULL, secret TEXT, session TEXT UNIQUE, expiry INTEGER, version INTEGER NOT NULL DEFAULT 1)');
  return (q,...args)=>sql.exec(q,...args).toArray();
 }
+// Member-scoped, read-only projection of the authenticated account.
+function ownProfile(db,row){
+ const {num,name,expiry}=row;
+ const fields={};
+ try{
+ if(db("SELECT 1 FROM sqlite_master WHERE type='table' AND name='member_profiles'").length){
+  const [stored]=db('SELECT detail FROM member_profiles WHERE num=?',num);
+  let detail={};
+  try{detail=JSON.parse(stored?.detail||'{}')||{}}catch{}
+  for(const key of ['email','phone','city','province','vehicles','joined','dues','status']){
+   if(typeof detail[key]==='string')fields[key]=detail[key];
+  }
+ }
+ }catch{/* Profile unavailable: retain access without claiming membership status. */}
+ return {num,name,expiry,fields};
+}
 export async function member(ctx,req,path,data){
  const db=database(ctx);
  const now=Date.now();
@@ -42,7 +58,7 @@ export async function member(ctx,req,path,data){
   const [row]=db('UPDATE members SET session=?,expiry=? WHERE num=? AND secret=? RETURNING num,name,expiry',session,expiry,num,account.secret);
   if(!row)return out({},401);
   ctx.storage.kv.delete(attempts);
-  return out(pending?{pending:true,num,expiry}:row,200,token);
+  return out(pending?{pending:true,num,expiry}:ownProfile(db,row),200,token);
  }
  const token=req.headers.get('Cookie')?.match(/(?:^|; *)__Host-bmw-member=([a-f0-9]{32})(?:;|$)/)?.[1];
  if(!token)return out({},401,'');
@@ -64,10 +80,10 @@ export async function member(ctx,req,path,data){
   try{replacement=deriveScrypt(pw,random())}catch{return out({},503)}
   const next=random(),nextSession=await digest(next);
   const [updated]=db('UPDATE members SET secret=?,session=?,expiry=? WHERE session=? AND secret=? AND expiry>? RETURNING num,name,expiry',replacement,nextSession,Date.now()+life*1000,session,secret,Date.now());
-  return updated?out(updated,200,next):out({},401);
+  return updated?out(ownProfile(db,updated),200,next):out({},401);
  }
  if(path!=='/api/member/me'||req.method!=='GET')return out({},404);
- return out(pending?{pending:true,num,expiry}:{num,name,expiry});
+ return out(pending?{pending:true,num,expiry}:ownProfile(db,row));
 }
 const bytes=s=>new TextEncoder().encode(s);
 const temporary=(num,key)=>digest(num+'|'+normalize(key).replace(/[ -]/g,'').toLowerCase());
