@@ -24,6 +24,7 @@ function failed(e){
  wipe();form.hidden=false;
  if(e===429)return msg('#feedback','Espera 5 minutos antes de volver a intentarlo.','Espera 5 minuts abans de tornar-ho a provar.');
  if(e===401)msg('#feedback','Revisa el número y la clave o pide una nueva al club.','Revisa el número i la clau o demana’n una de nova al club.');
+ else if(e===503)msg('#feedback','El servicio de contraseñas no está disponible ahora. Conserva tu clave y vuelve a intentarlo.','El servei de contrasenyes no està disponible ara. Conserva la clau i torna-ho a provar.');
  else if(e)msg('#feedback','No se ha podido conectar. Inténtalo de nuevo.','No s’ha pogut connectar. Torna-ho a provar.');
 }
 async function refresh(){
@@ -60,6 +61,7 @@ $('#choose').onsubmit=async e=>{
   if(n!==serial)return;
   if(err===401||err===403)failed(401);
   else if(err===400)msg('#passwordError','Elige una contraseña distinta de la clave provisional, con al menos 12 caracteres.','Tria una contrasenya diferent de la clau provisional, amb almenys 12 caràcters.');
+  else if(err===503)msg('#passwordError','El servidor no pudo preparar la contraseña. Tu clave provisional sigue siendo válida. Inténtalo de nuevo más tarde.','El servidor no ha pogut preparar la contrasenya. La clau provisional continua sent vàlida. Torna-ho a provar més tard.');
   else msg('#passwordError','No se pudo confirmar el cambio. Vuelve a iniciar sesión.','No s’ha pogut confirmar el canvi. Torna a iniciar sessió.');
  }finally{button.disabled=false}
 };

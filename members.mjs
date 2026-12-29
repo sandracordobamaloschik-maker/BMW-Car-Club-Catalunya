@@ -1,3 +1,4 @@
+import {scryptSync} from 'node:crypto';
 const cookie='__Host-bmw-member';
 const life=3600;
 const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),b=>b.toString(16).padStart(2,'0')).join('');
@@ -6,6 +7,8 @@ const out=(data,status=200,token)=>Response.json(data,{status,headers:{
  'Cache-Control':'private, no-store',
  ...(token===undefined?{}:{'Set-Cookie':cookie+'='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+(token?life:0)})
 }});
+// Prefixes version the KDF; never reinterpret an existing personal hash as a provisional key.
+const personal=secret=>typeof secret==='string'&&(secret.startsWith('pb1:')||secret.startsWith('sc1:'));
 const normalize=v=>typeof v==='string'?v.trim().toUpperCase():'';
 function database(ctx){
  const sql=ctx.storage.sql;
@@ -24,9 +27,17 @@ export async function member(ctx,req,path,data){
   const failures=(ctx.storage.kv.get(attempts)||[]).filter(t=>t>now-300000);
   if(failures.length>=10)return out({},429);
   ctx.storage.kv.put(attempts,[...failures,now]);
-  const pending=!account.secret.startsWith('pb1:');
-  const candidate=pending?await temporary(num,key):await derive(key,account.secret.split(':')[1]);
-  if(!crypto.subtle.timingSafeEqual(bytes(candidate),bytes(account.secret)))return out({},401);
+  const pending=!personal(account.secret);
+  let candidate;
+  try{
+   if(pending)candidate=await temporary(num,key);
+   else {
+    const [format,salt,hash]=account.secret.split(':');
+    if(!/^[a-f0-9]{32}$/.test(salt)||!/^[a-f0-9]{64}$/.test(hash))return out({},401);
+    candidate=format==='sc1'?deriveScrypt(key,salt):await deriveLegacy(key,salt);
+   }
+  }catch{return out({},503)}
+  if(candidate.length!==account.secret.length||!crypto.subtle.timingSafeEqual(bytes(candidate),bytes(account.secret)))return out({},401);
   const token=random(),session=(pending?'setup:':'')+await digest(token),expiry=Date.now()+(pending?600:life)*1000;
   const [row]=db('UPDATE members SET session=?,expiry=? WHERE num=? AND secret=? RETURNING num,name,expiry',session,expiry,num,account.secret);
   if(!row)return out({},401);
@@ -43,13 +54,15 @@ export async function member(ctx,req,path,data){
  }
  const [row]=db('SELECT num,name,expiry,secret FROM members WHERE session=? AND expiry>? AND secret IS NOT NULL',session,Date.now());
  if(!row)return out({},401,'');
- const {num,name,expiry,secret}=row,pending=!secret.startsWith('pb1:');
+ const {num,name,expiry,secret}=row,pending=!personal(secret);
  if(pending&&!session.startsWith('setup:'))return out({},401,'');
  if(path==='/api/member/password'&&req.method==='POST'){
   if(!pending)return out({},403);
   const pw=data?.password;
   if(typeof pw!=='string'||pw.length>128||Array.from(pw.trim()).length<12||await temporary(num,pw)===secret)return out({},400);
-  const replacement=await derive(pw,random()),next=random(),nextSession=await digest(next);
+  let replacement;
+  try{replacement=deriveScrypt(pw,random())}catch{return out({},503)}
+  const next=random(),nextSession=await digest(next);
   const [updated]=db('UPDATE members SET secret=?,session=?,expiry=? WHERE session=? AND secret=? AND expiry>? RETURNING num,name,expiry',replacement,nextSession,Date.now()+life*1000,session,secret,Date.now());
   return updated?out(updated,200,next):out({},401);
  }
@@ -58,20 +71,27 @@ export async function member(ctx,req,path,data){
 }
 const bytes=s=>new TextEncoder().encode(s);
 const temporary=(num,key)=>digest(num+'|'+normalize(key).replace(/[ -]/g,'').toLowerCase());
-async function derive(password,salt){
+// OWASP scrypt alternative: 32 MiB memory, r=8, p=3.
+// A synchronous native call bounds concurrent memory within the Club object.
+// Cloudflare's production PBKDF2 ceiling can reject 600k rounds.
+function deriveScrypt(password,salt){
+ const bits=scryptSync(password.normalize('NFC'),bytes(salt),32,{N:32768,r:8,p:3,maxmem:64*1024*1024});
+ return 'sc1:'+salt+':'+Array.from(bits,b=>b.toString(16).padStart(2,'0')).join('');
+}
+async function deriveLegacy(password,salt){
  const key=await crypto.subtle.importKey('raw',bytes(password.normalize('NFC')),'PBKDF2',false,['deriveBits']);
  const bits=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',iterations:600000,salt:bytes(salt)},key,256);
  return 'pb1:'+salt+':'+Array.from(new Uint8Array(bits),b=>b.toString(16).padStart(2,'0')).join('');
 }
 export async function manage(ctx,req,data,session){
  const db=database(ctx);
- if(req.method==='GET')return out(db(`SELECT num,name,secret IS NOT NULL AS active,secret NOT LIKE 'pb1:%' AS pending,version FROM members ORDER BY name COLLATE NOCASE,num`));
+ if(req.method==='GET')return out(db(`SELECT num,name,secret IS NOT NULL AS active,(secret NOT LIKE 'pb1:%' AND secret NOT LIKE 'sc1:%') AS pending,version FROM members ORDER BY name COLLATE NOCASE,num`));
  const num=normalize(data?.num),name=typeof data?.name==='string'?data.name.trim():'';
  const action=data?.action;
  if(action==='profile'||action==='edit'){
   if(!/^[A-Z0-9-]{1,24}$/.test(num))return out({},400);
   db('CREATE TABLE IF NOT EXISTS member_profiles (num TEXT PRIMARY KEY, detail TEXT NOT NULL)');
-  const [row]=db(`SELECT m.name,m.version,m.secret IS NOT NULL AS active,m.secret NOT LIKE 'pb1:%' AS pending,p.detail FROM members m LEFT JOIN member_profiles p ON p.num=m.num WHERE m.num=?`,num);
+  const [row]=db(`SELECT m.name,m.version,m.secret IS NOT NULL AS active,(m.secret NOT LIKE 'pb1:%' AND m.secret NOT LIKE 'sc1:%') AS pending,p.detail FROM members m LEFT JOIN member_profiles p ON p.num=m.num WHERE m.num=?`,num);
   if(!row)return out({},404);
   if(action==='profile')return out({num,name:row.name,version:row.version,active:!!row.active,pending:!!row.pending,fields:JSON.parse(row.detail||'{}')});
   if(row.version!==data.version)return out({},409);
@@ -106,7 +126,7 @@ export async function manage(ctx,req,data,session){
   result=db('INSERT OR IGNORE INTO members(num,name,secret) VALUES(?,?,?) RETURNING num',num,name,secret);
  }else{
   if(!Number.isSafeInteger(data.version))return out({},400);
-  const condition=action==='renewPending'?" AND secret IS NOT NULL AND secret NOT LIKE 'pb1:%'":"";
+  const condition=action==='renewPending'?" AND secret IS NOT NULL AND secret NOT LIKE 'pb1:%' AND secret NOT LIKE 'sc1:%'":"";
   result=db('UPDATE members SET secret=?,session=NULL,expiry=NULL,version=version+1 WHERE num=? AND version=?'+condition+' RETURNING num',secret,num,data.version);
  }
  if(result.length)ctx.storage.kv.delete('attempts:'+num);
