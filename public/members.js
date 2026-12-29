@@ -4,11 +4,17 @@ let serial=0,adminSerial=0,delay;
 const msg=(id,es,ca)=>$(id).textContent=tr(es,ca);
 function wipe(){
  clearTimeout(delay);serial++;
+ $('#choose').hidden=true;$('#choose').reset();$('#passwordError').textContent='';
  $('#card').hidden=true;form.hidden=true;form.reset();
  $('#fullName').textContent=$('#memberId').textContent=$('#feedback').textContent='';
 }
 function show(profile){
  wipe();
+ if(profile.pending){
+  $('#choose').elements.username.value=profile.num;
+  $('#choose').hidden=false;
+  return;
+ }
  $('#fullName').textContent=profile.name;
  $('#memberId').textContent=profile.num;
  $('#card').hidden=false;
@@ -41,6 +47,23 @@ $('#exitMember').onclick=async()=>{
  try{await api('member/logout',{});if(n===serial)failed(null)}
  catch(e){if(n===serial&&e===401)failed(null);else msg('#feedback','No se pudo cerrar la sesión. Vuelve a intentarlo.','No s’ha pogut tancar la sessió. Torna-ho a provar.')}
 };
+$('#choose').onsubmit=async e=>{
+ e.preventDefault();
+ const f=e.currentTarget,pw=f.elements.password.value;
+ if(pw!==f.elements.repeat.value)return msg('#passwordError','Las contraseñas no coinciden.','Les contrasenyes no coincideixen.');
+ const n=++serial,button=f.querySelector('button');
+ button.disabled=true;
+ try{
+  const p=await api('member/password',{password:pw});
+  if(n===serial){show(p);msg('#feedback','Contraseña guardada.','Contrasenya desada.')}
+ }catch(err){
+  if(n!==serial)return;
+  if(err===401||err===403)failed(401);
+  else if(err===400)msg('#passwordError','Elige una contraseña distinta de la clave provisional, con al menos 12 caracteres.','Tria una contrasenya diferent de la clau provisional, amb almenys 12 caràcters.');
+  else msg('#passwordError','No se pudo confirmar el cambio. Vuelve a iniciar sesión.','No s’ha pogut confirmar el canvi. Torna a iniciar sessió.');
+ }finally{button.disabled=false}
+};
+$('#cancelChange').onclick=()=>$('#exitMember').click();
 function clearKey(){
  $('#issued').hidden=true;$('#issuedKey').value='';$('#issuedNum').textContent='';
 }
@@ -143,7 +166,7 @@ function list(rows){
   const r=document.createElement('div'),label=document.createElement('strong');
   label.textContent=p.num+' · '+p.name;r.append(label);
   const state=document.createElement('span');
-  state.textContent=p.active?tr('Activo','Actiu'):tr('Suspendido','Suspès');r.append(state);
+  state.textContent=p.active?(p.pending?tr('Clave provisional','Clau provisional'):tr('Activo','Actiu')):tr('Suspendido','Suspès');r.append(state);
   const edit=document.createElement('button');
   edit.type='button';edit.textContent=tr('Editar ficha','Edita la fitxa');
   edit.onclick=()=>editProfile(p.num);r.append(edit);

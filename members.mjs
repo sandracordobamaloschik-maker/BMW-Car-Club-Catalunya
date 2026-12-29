@@ -16,33 +16,56 @@ export async function member(ctx,req,path,data){
  const db=database(ctx);
  const now=Date.now();
  if(path==='/api/member/login'&&req.method==='POST'){
-  const num=normalize(data?.num),key=normalize(data?.key).replace(/[ -]/g,'').toLowerCase();
-  if(!/^[a-z0-9-]{1,24}$/i.test(num)||!/^([0-9a-f]{32})$/.test(key))return out({},401);
-  const token=random();
-  const [secret,session]=await Promise.all([digest(num+'|'+key),digest(token)]);
-  const expiry=now+life*1000;
-  const failures=(ctx.storage.kv.get('attempts:'+num)||[]).filter(t=>t>now-300000);
+  const num=normalize(data?.num),key=data?.key;
+  if(!/^[A-Z0-9-]{1,24}$/.test(num)||typeof key!=='string'||!key||key.length>128)return out({},401);
+  const [account]=db('SELECT secret FROM members WHERE num=? AND secret IS NOT NULL',num);
+  if(!account)return out({},401);
+  const attempts='attempts:'+num;
+  const failures=(ctx.storage.kv.get(attempts)||[]).filter(t=>t>now-300000);
   if(failures.length>=10)return out({},429);
-  const [row]=db('UPDATE members SET session=?,expiry=? WHERE num=? AND secret=? RETURNING num,name,expiry',session,expiry,num,secret);
-  if(row)ctx.storage.kv.delete('attempts:'+num);
-  else if(db('SELECT 1 FROM members WHERE num=? AND secret IS NOT NULL',num).length)
-   ctx.storage.kv.put('attempts:'+num,[...failures,now]);
-  return row?out(row,200,token):out({},401);
+  ctx.storage.kv.put(attempts,[...failures,now]);
+  const pending=!account.secret.startsWith('pb1:');
+  const candidate=pending?await temporary(num,key):await derive(key,account.secret.split(':')[1]);
+  if(!crypto.subtle.timingSafeEqual(bytes(candidate),bytes(account.secret)))return out({},401);
+  const token=random(),session=(pending?'setup:':'')+await digest(token),expiry=Date.now()+(pending?600:life)*1000;
+  const [row]=db('UPDATE members SET session=?,expiry=? WHERE num=? AND secret=? RETURNING num,name,expiry',session,expiry,num,account.secret);
+  if(!row)return out({},401);
+  ctx.storage.kv.delete(attempts);
+  return out(pending?{pending:true,num,expiry}:row,200,token);
  }
  const token=req.headers.get('Cookie')?.match(/(?:^|; *)__Host-bmw-member=([a-f0-9]{32})(?:;|$)/)?.[1];
  if(!token)return out({},401,'');
- const session=await digest(token);
+ const raw=await digest(token);
+ const session=db('SELECT 1 FROM members WHERE session=?','setup:'+raw).length?'setup:'+raw:raw;
  if(path==='/api/member/logout'&&req.method==='POST'){
   db('UPDATE members SET session=NULL,expiry=NULL WHERE session=?',session);
   return out({},200,'');
  }
+ const [row]=db('SELECT num,name,expiry,secret FROM members WHERE session=? AND expiry>? AND secret IS NOT NULL',session,Date.now());
+ if(!row)return out({},401,'');
+ const {num,name,expiry,secret}=row,pending=!secret.startsWith('pb1:');
+ if(pending&&!session.startsWith('setup:'))return out({},401,'');
+ if(path==='/api/member/password'&&req.method==='POST'){
+  if(!pending)return out({},403);
+  const pw=data?.password;
+  if(typeof pw!=='string'||pw.length>128||Array.from(pw.trim()).length<12||await temporary(num,pw)===secret)return out({},400);
+  const replacement=await derive(pw,random()),next=random(),nextSession=await digest(next);
+  const [updated]=db('UPDATE members SET secret=?,session=?,expiry=? WHERE session=? AND secret=? AND expiry>? RETURNING num,name,expiry',replacement,nextSession,Date.now()+life*1000,session,secret,Date.now());
+  return updated?out(updated,200,next):out({},401);
+ }
  if(path!=='/api/member/me'||req.method!=='GET')return out({},404);
- const [row]=db('SELECT num,name,expiry FROM members WHERE session=? AND expiry>? AND secret IS NOT NULL',session,Date.now());
- return row?out(row):out({},401,'');
+ return out(pending?{pending:true,num,expiry}:{num,name,expiry});
+}
+const bytes=s=>new TextEncoder().encode(s);
+const temporary=(num,key)=>digest(num+'|'+normalize(key).replace(/[ -]/g,'').toLowerCase());
+async function derive(password,salt){
+ const key=await crypto.subtle.importKey('raw',bytes(password.normalize('NFC')),'PBKDF2',false,['deriveBits']);
+ const bits=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',iterations:600000,salt:bytes(salt)},key,256);
+ return 'pb1:'+salt+':'+Array.from(new Uint8Array(bits),b=>b.toString(16).padStart(2,'0')).join('');
 }
 export async function manage(ctx,req,data,session){
  const db=database(ctx);
- if(req.method==='GET')return out(db('SELECT num,name,secret IS NOT NULL AS active,version FROM members ORDER BY name COLLATE NOCASE,num'));
+ if(req.method==='GET')return out(db(`SELECT num,name,secret IS NOT NULL AS active,secret NOT LIKE 'pb1:%' AS pending,version FROM members ORDER BY name COLLATE NOCASE,num`));
  const num=normalize(data?.num),name=typeof data?.name==='string'?data.name.trim():'';
  const action=data?.action;
  if(action==='profile'||action==='edit'){

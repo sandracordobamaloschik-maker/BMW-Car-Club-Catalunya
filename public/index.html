@@ -143,9 +143,19 @@ header{height:auto;min-height:74px;padding:12px 4%;gap:4px}
 <p role="status" id="feedback"></p>
 <form id="access" hidden method="post">
 <label><span data-ca="Número de soci">Número de socio</span><input name="num" autocomplete="username" maxlength="24" required></label>
-<label><span data-ca="Clau personal">Clave personal</span><input name="key" type="password" autocomplete="current-password" maxlength="64" required></label>
+<label><span data-ca="Contrasenya o clau provisional">Contraseña o clave provisional</span><input name="key" type="password" autocomplete="current-password" maxlength="128" required></label>
 <button data-ca="Entra">Entrar</button>
 <p data-ca="Si encara no tens clau o l’has perduda, demana’n una a l’administració del club.">Si aún no tienes clave o la has perdido, solicita una a la administración del club.</p>
+</form>
+<form id="choose" method="post" hidden>
+<h2 data-ca="Crea la teva contrasenya">Crea tu contraseña</h2>
+<p data-ca="La clau provisional deixarà de funcionar quan desis la contrasenya. Tria entre 12 i 128 caràcters.">La clave provisional dejará de funcionar cuando guardes tu contraseña. Elige entre 12 y 128 caracteres.</p>
+<label><span data-ca="Número de soci">Número de socio</span><input name="username" autocomplete="username" readonly></label>
+<label><span data-ca="Nova contrasenya">Nueva contraseña</span><input name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+<label><span data-ca="Repeteix la contrasenya">Repite la contraseña</span><input name="repeat" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+<p id="passwordError" role="alert"></p>
+<button type="submit" data-ca="Desa i entra">Guardar y entrar</button>
+<button type="button" id="cancelChange" data-ca="Tanca la sessió">Cerrar sesión</button>
 </form>
 <div id="card" hidden>
 <div class="pass"><small data-ca="La meva fitxa">Mi ficha</small><h2 id="fullName"></h2><span data-ca="Número de soci">Número de socio</span> · <b id="memberId"></b></div>
@@ -173,7 +183,7 @@ header{height:auto;min-height:74px;padding:12px 4%;gap:4px}
 <button data-ca="Dona d’alta i genera la clau">Dar de alta y generar clave</button>
 </form>
 <div id="issued" hidden>
-<strong data-ca="Clau personal del soci">Clave personal del socio</strong> <b id="issuedNum"></b>
+<strong data-ca="Clau provisional del soci">Clave provisional del socio</strong> <b id="issuedNum"></b>
 <p data-ca="Només es mostra ara. Copia-la i lliura-la en privat al titular.">Solo se muestra ahora. Cópiala y entrégala en privado al titular.</p>
 <input aria-label="Clave / Clau" id="issuedKey" readonly autocomplete="off" onclick="this.select()">
 <button id="forget" data-ca="Amaga la clau">Ocultar clave</button></div>
@@ -251,7 +261,7 @@ document.querySelectorAll('.languages button').forEach(b=>b.onclick=()=>{
 onhashchange=()=>{render();$('main').focus({preventScroll:true});scrollTo(0,0)};
 document.addEventListener('click',e=>{if(e.target.closest('a')?.hash==='#inicio')scrollTo(0,0)});
 render();
-</script><script src="/admin.js"></script><script src="/members.js"></script><script>
+</script><script src="/admin.js"></script><script src="/members.js?v=2"></script><script>
 (()=>{
  const editor=$('#editor'),group=$('#management'),tools=$('#adminTools');
  function select(members){
