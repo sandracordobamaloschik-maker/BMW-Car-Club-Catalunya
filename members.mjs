@@ -71,9 +71,9 @@ export async function manage(ctx,req,data,session){
  if(action==='profile'||action==='edit'){
   if(!/^[A-Z0-9-]{1,24}$/.test(num))return out({},400);
   db('CREATE TABLE IF NOT EXISTS member_profiles (num TEXT PRIMARY KEY, detail TEXT NOT NULL)');
-  const [row]=db('SELECT m.name,m.version,p.detail FROM members m LEFT JOIN member_profiles p ON p.num=m.num WHERE m.num=?',num);
+  const [row]=db(`SELECT m.name,m.version,m.secret IS NOT NULL AS active,m.secret NOT LIKE 'pb1:%' AS pending,p.detail FROM members m LEFT JOIN member_profiles p ON p.num=m.num WHERE m.num=?`,num);
   if(!row)return out({},404);
-  if(action==='profile')return out({num,name:row.name,version:row.version,fields:JSON.parse(row.detail||'{}')});
+  if(action==='profile')return out({num,name:row.name,version:row.version,active:!!row.active,pending:!!row.pending,fields:JSON.parse(row.detail||'{}')});
   if(row.version!==data.version)return out({},409);
   if(!name||name.length>80||!data.fields)return out({},400);
   const fields={};
@@ -96,7 +96,7 @@ export async function manage(ctx,req,data,session){
   return out({num});
  }
 
- if(!/^[A-Z0-9-]{1,24}$/.test(num)||!['add','renew','disable'].includes(action))return out({},400);
+ if(!/^[A-Z0-9-]{1,24}$/.test(num)||!['add','renew','renewPending','disable'].includes(action))return out({},400);
  const key=action==='disable'?null:random();
  const secret=key?await digest(num+'|'+key):null;
  if(ctx.storage.kv.get('session')?.token!==session.token||session.until<=Date.now())return out({},401);
@@ -106,7 +106,8 @@ export async function manage(ctx,req,data,session){
   result=db('INSERT OR IGNORE INTO members(num,name,secret) VALUES(?,?,?) RETURNING num',num,name,secret);
  }else{
   if(!Number.isSafeInteger(data.version))return out({},400);
-  result=db('UPDATE members SET secret=?,session=NULL,expiry=NULL,version=version+1 WHERE num=? AND version=? RETURNING num',secret,num,data.version);
+  const condition=action==='renewPending'?" AND secret IS NOT NULL AND secret NOT LIKE 'pb1:%'":"";
+  result=db('UPDATE members SET secret=?,session=NULL,expiry=NULL,version=version+1 WHERE num=? AND version=?'+condition+' RETURNING num',secret,num,data.version);
  }
  if(result.length)ctx.storage.kv.delete('attempts:'+num);
  return result.length?out({num,key:key?.match(/.{4}/g).join('-')}):out({},409);
