@@ -194,6 +194,13 @@ function accessDraft(channel,phone,email,subject){
  return '';
 }
 
+
+function gmailDraft(email,subject,body=null){
+ if(!email||!subject.trim()||subject.length>120||/[\r\n]/.test(subject))return '';
+ if(body!==null&&(!body.trim()||body.length>1000))return '';
+ return 'https://mail.google.com/mail/?view=cm&fs=1&to='+encodeURIComponent(email)+'&su='+encodeURIComponent(subject)+(body===null?'':'&body='+encodeURIComponent(body));
+}
+
 async function notifyMember(num){
  const n=adminSerial;
  if(modal.open||management.hidden||$('#admin').hidden||$('#editor').hidden)return;
@@ -201,7 +208,7 @@ async function notifyMember(num){
  try{p=await api('members',{action:'profile',num})}catch(e){if(n===adminSerial)problem(e);return}
  if(n!==adminSerial||management.hidden||$('#admin').hidden||$('#editor').hidden||modal.open)return;
  const phone=contactPhone(p.fields?.phone),email=contactEmail(p.fields?.email);
- modal.innerHTML='<small>BMW Car Club Catalunya</small><h2 id="profileHeading"></h2><form autocomplete="off"><p class="recipient"></p><div class="fields"><label class="wide email"><span></span><input readonly type="text"></label><label class="wide phone"><span></span><input readonly type="text"></label><label class="wide subject"><span></span><input type="text" maxlength="120"></label><label class="wide body"><span></span><textarea rows="7" maxlength="1000" required></textarea></label></div><p class="note"></p><fieldset class="wide credentials" hidden><legend></legend><label class="choice"><input class="include" type="checkbox"><span></span></label><div class="credentialFields"><p class="loginDetails"></p><label><span class="keyLabel"></span><input class="key" type="password" autocomplete="off" maxlength="64"></label><p class="keyHint"></p><button type="button" class="copyAccess"></button><button type="button" class="renewAccess"></button><textarea class="fallbackCopy" rows="9" readonly hidden></textarea></div></fieldset><div class="actions"><div role="alert"></div><button type="button" class="whatsapp"></button><button type="button" class="mail"></button><button type="button" class="cancel"></button></div></form>';
+ modal.innerHTML='<small>BMW Car Club Catalunya</small><h2 id="profileHeading"></h2><form autocomplete="off"><p class="recipient"></p><div class="fields"><label class="wide email"><span></span><input readonly type="text"></label><label class="wide phone"><span></span><input readonly type="text"></label><label class="wide subject"><span></span><input type="text" maxlength="120"></label><label class="wide body"><span></span><textarea rows="7" maxlength="1000" required></textarea></label></div><p class="note"></p><fieldset class="wide credentials" hidden><legend></legend><label class="choice"><input class="include" type="checkbox"><span></span></label><div class="credentialFields"><p class="loginDetails"></p><label><span class="keyLabel"></span><input class="key" type="password" autocomplete="off" maxlength="64"></label><p class="keyHint"></p><button type="button" class="copyAccess"></button><button type="button" class="renewAccess"></button><textarea class="fallbackCopy" rows="9" readonly hidden></textarea></div></fieldset><div class="actions"><div role="alert"></div><button type="button" class="whatsapp"></button><button type="button" class="mail"></button><button type="button" class="gmail"></button><button type="button" class="cancel"></button></div></form>';
  const f=modal.querySelector('form'),find=s=>f.querySelector(s);
  modal.querySelector('h2').textContent=tr('Notificar socio','Notifica el soci');
  find('.recipient').textContent=p.num+' · '+p.name;
@@ -233,15 +240,16 @@ async function notifyMember(num){
  if(pending&&!$('#issued').hidden&&$('#issuedNum').textContent===num)keyInput.value=$('#issuedKey').value;
  let copied=false;
  find('.note').textContent=tr('Se abrirá un borrador en el canal que elijas. Comprueba el destinatario, usa solo el canal autorizado por el socio y pulsa Enviar en tu aplicación. No incluyas contraseñas ni datos sensibles. La web no envía ni confirma la entrega.','S’obrirà un esborrany al canal que triïs. Comprova el destinatari, fes servir només el canal autoritzat pel soci i prem Envia a la teva aplicació. No hi incloguis contrasenyes ni dades sensibles. El web no envia ni confirma el lliurament.');
- const whatsapp=find('.whatsapp'),mail=find('.mail'),cancel=find('.cancel');
+ const whatsapp=find('.whatsapp'),mail=find('.mail'),gmail=find('.gmail'),cancel=find('.cancel');
  whatsapp.textContent=tr('Abrir WhatsApp','Obre WhatsApp');
- mail.textContent=tr('Abrir correo','Obre el correu');
+ mail.textContent=tr('Abrir correo (app)','Obre el correu (app)');
+ gmail.textContent=tr('Abrir Gmail (web)','Obre Gmail (web)');
  cancel.textContent=tr('Cerrar','Tanca');
  function accessMode(){return pending&&include.checked}
  function updateMode(){
   group.hidden=!accessMode();
   whatsapp.disabled=!phone||(accessMode()&&!copied);
-  mail.disabled=!email||(accessMode()&&!copied);
+  mail.disabled=gmail.disabled=!email||(accessMode()&&!copied);
   copy.disabled=!accessMode()||!provisionalFormat(keyInput.value)||!body.value.trim();
   renew.disabled=!accessMode();
  }
@@ -275,21 +283,21 @@ async function notifyMember(num){
   if(n===adminSerial&&!$('#issued').hidden&&$('#issuedNum').textContent===num)await notifyMember(num);
  };
  updateMode();
- whatsapp.style.background='#167445';mail.style.background='var(--blue)';
+ whatsapp.style.background='#167445';mail.style.background='var(--blue)';gmail.style.background='#b3261e';
  if(!phone&&!email)find('[role=alert]').textContent=tr('Añade un teléfono o correo válido en Editar ficha.','Afegeix un telèfon o correu vàlid a Edita la fitxa.');
  f.onsubmit=e=>e.preventDefault();
  function prepare(channel){
   if(n!==adminSerial||management.hidden||$('#admin').hidden||$('#editor').hidden||!modal.open)return;
   const destination=channel==='whatsapp'?phone:email;
   if(accessMode()&&!copied)return;
-  const link=accessMode()?accessDraft(channel,phone,email,subject.value):contactLink(channel,phone,email,subject.value,body.value);
+  const link=channel==='gmail'?gmailDraft(email,subject.value,accessMode()?null:body.value):accessMode()?accessDraft(channel,phone,email,subject.value):contactLink(channel,phone,email,subject.value,body.value);
   if(!link){find('[role=alert]').textContent=tr('Revisa el mensaje, el asunto y el destinatario.','Revisa el missatge, l’assumpte i el destinatari.');return}
   if(!confirm(tr('¿Abrir el borrador individual para ','Obrir l’esborrany individual per a ')+p.name+' ('+destination+')?'))return;
-  if(channel==='whatsapp')window.open(link,'_blank','noopener,noreferrer');
+  if(channel==='whatsapp'||channel==='gmail')window.open(link,'_blank','noopener,noreferrer');
   else window.location.href=link;
   find('[role=alert]').textContent=accessMode()?tr('Pega el aviso de acceso copiado en tu aplicación. Verifica el destinatario antes de enviar.','Enganxa l’avís d’accés copiat a l’aplicació. Verifica el destinatari abans d’enviar.'):tr('Borrador solicitado. Revisa tu aplicación y envíalo allí; la entrega no está confirmada.','Esborrany sol·licitat. Revisa la teva aplicació i envia’l allà; el lliurament no està confirmat.');
  }
- whatsapp.onclick=()=>prepare('whatsapp');mail.onclick=()=>prepare('email');
+ whatsapp.onclick=()=>prepare('whatsapp');mail.onclick=()=>prepare('email');gmail.onclick=()=>prepare('gmail');
  cancel.onclick=()=>modal.close();
  modal.oncancel=null;
  modal.showModal();modal.scrollTop=0;
