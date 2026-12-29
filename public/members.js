@@ -83,6 +83,7 @@ css.textContent=`
 #profileDialog .actions{position:sticky;bottom:-24px;background:white;padding:10px 0;display:flex;flex-wrap:wrap;gap:8px}
 #profileDialog button{background:var(--blue);color:white;padding:12px}
 #profileDialog button[type=button]{background:#14171c}
+#profileDialog button:disabled{opacity:.5;cursor:not-allowed}
 #profileDialog [role=alert]{width:100%;color:#932033}
 @media(max-width:500px){#profileDialog .fields{grid-template-columns:1fr}}
 `;
@@ -151,6 +152,77 @@ async function editProfile(num){
  modal.showModal();modal.scrollTop=0;
 }
 
+
+/* Manual contact only: prepare individual drafts, never send or store them. */
+function contactPhone(value){
+ const raw=typeof value==='string'?value.trim():'';
+ if(!/^[+\d\s().-]+$/.test(raw))return '';
+ let phone=raw.replace(/[\s().-]/g,'');
+ if(phone.startsWith('00'))phone='+'+phone.slice(2);
+ if(/^[6789]\d{8}$/.test(phone))phone='+34'+phone;
+ return /^\+[1-9]\d{7,14}$/.test(phone)?phone:'';
+}
+function contactEmail(value){
+ const email=typeof value==='string'?value.trim():'';
+ return email.length<=254&&/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(email)?email:'';
+}
+function contactLink(channel,phone,email,subject,body){
+ if(!body.trim()||body.length>1000)return '';
+ if(channel==='whatsapp'&&phone)return 'https://wa.me/'+phone.slice(1)+'?text='+encodeURIComponent(body);
+ if(channel==='email'&&email&&subject.trim()&&subject.length<=120&&!/[\r\n]/.test(subject))
+  return 'mailto:'+encodeURIComponent(email).replace(/%40/i,'@')+'?subject='+encodeURIComponent(subject)+'&body='+encodeURIComponent(body.replace(/\r?\n/g,'\r\n'));
+ return '';
+}
+async function notifyMember(num){
+ const n=adminSerial;
+ if(modal.open||management.hidden||$('#admin').hidden||$('#editor').hidden)return;
+ let p;
+ try{p=await api('members',{action:'profile',num})}catch(e){if(n===adminSerial)problem(e);return}
+ if(n!==adminSerial||management.hidden||$('#admin').hidden||$('#editor').hidden||modal.open)return;
+ const phone=contactPhone(p.fields?.phone),email=contactEmail(p.fields?.email);
+ modal.innerHTML='<small>BMW Car Club Catalunya</small><h2 id="profileHeading"></h2><form autocomplete="off"><p class="recipient"></p><div class="fields"><label class="wide email"><span></span><input readonly type="text"></label><label class="wide phone"><span></span><input readonly type="text"></label><label class="wide subject"><span></span><input type="text" maxlength="120"></label><label class="wide body"><span></span><textarea rows="7" maxlength="1000" required></textarea></label></div><p class="note"></p><div class="actions"><div role="alert"></div><button type="button" class="whatsapp"></button><button type="button" class="mail"></button><button type="button" class="cancel"></button></div></form>';
+ const f=modal.querySelector('form'),find=s=>f.querySelector(s);
+ modal.querySelector('h2').textContent=tr('Notificar socio','Notifica el soci');
+ find('.recipient').textContent=p.num+' · '+p.name;
+ const phoneField=find('.phone input'),emailField=find('.email input'),subject=find('.subject input'),body=find('.body textarea');
+ find('.phone span').textContent=tr('WhatsApp (número internacional)','WhatsApp (número internacional)');
+ find('.email span').textContent=tr('Correo electrónico','Correu electrònic');
+ find('.subject span').textContent=tr('Asunto del correo','Assumpte del correu');
+ find('.body span').textContent=tr('Mensaje','Missatge');
+ phoneField.value=phone;emailField.value=email;
+ phoneField.placeholder=emailField.placeholder=tr('Sin contacto válido: edita la ficha','Sense contacte vàlid: edita la fitxa');
+ subject.value=tr('Alta de socio · BMW Car Club Catalunya','Alta de soci · BMW Car Club Catalunya');
+ body.value=tr('Hola, '+p.name+':\n\nTe confirmamos tu alta como socio/a de BMW Car Club Catalunya. ¡Te damos la bienvenida al club!\n\nSi necesitas información sobre el área privada o tu acceso, contacta con la administración del club.\n\nBMW Car Club Catalunya','Hola, '+p.name+':\n\nEt confirmem l’alta com a soci/sòcia de BMW Car Club Catalunya. Et donem la benvinguda al club!\n\nSi necessites informació sobre l’àrea privada o el teu accés, contacta amb l’administració del club.\n\nBMW Car Club Catalunya');
+ if(p.fields?.status==='inactive'){
+  subject.value=tr('Comunicación del club','Comunicació del club');
+  body.value=tr('Hola, '+p.name+':\n\nBMW Car Club Catalunya','Hola, '+p.name+':\n\nBMW Car Club Catalunya');
+  find('.recipient').textContent+=' · '+tr('Baja','Baixa');
+ }
+ find('.note').textContent=tr('Se abrirá un borrador en el canal que elijas. Comprueba el destinatario, usa solo el canal autorizado por el socio y pulsa Enviar en tu aplicación. No incluyas contraseñas ni datos sensibles. La web no envía ni confirma la entrega.','S’obrirà un esborrany al canal que triïs. Comprova el destinatari, fes servir només el canal autoritzat pel soci i prem Envia a la teva aplicació. No hi incloguis contrasenyes ni dades sensibles. El web no envia ni confirma el lliurament.');
+ const whatsapp=find('.whatsapp'),mail=find('.mail'),cancel=find('.cancel');
+ whatsapp.textContent=tr('Abrir WhatsApp','Obre WhatsApp');
+ mail.textContent=tr('Abrir correo','Obre el correu');
+ cancel.textContent=tr('Cerrar','Tanca');
+ whatsapp.disabled=!phone;mail.disabled=!email;
+ whatsapp.style.background='#167445';mail.style.background='var(--blue)';
+ if(!phone&&!email)find('[role=alert]').textContent=tr('Añade un teléfono o correo válido en Editar ficha.','Afegeix un telèfon o correu vàlid a Edita la fitxa.');
+ f.onsubmit=e=>e.preventDefault();
+ function prepare(channel){
+  if(n!==adminSerial||management.hidden||$('#admin').hidden||$('#editor').hidden||!modal.open)return;
+  const destination=channel==='whatsapp'?phone:email;
+  const link=contactLink(channel,phone,email,subject.value,body.value);
+  if(!link){find('[role=alert]').textContent=tr('Revisa el mensaje, el asunto y el destinatario.','Revisa el missatge, l’assumpte i el destinatari.');return}
+  if(!confirm(tr('¿Abrir el borrador individual para ','Obrir l’esborrany individual per a ')+p.name+' ('+destination+')?'))return;
+  if(channel==='whatsapp')window.open(link,'_blank','noopener,noreferrer');
+  else window.location.href=link;
+  find('[role=alert]').textContent=tr('Borrador solicitado. Revisa tu aplicación y envíalo allí; la entrega no está confirmada.','Esborrany sol·licitat. Revisa la teva aplicació i envia’l allà; el lliurament no està confirmat.');
+ }
+ whatsapp.onclick=()=>prepare('whatsapp');mail.onclick=()=>prepare('email');
+ cancel.onclick=()=>modal.close();
+ modal.oncancel=null;
+ modal.showModal();modal.scrollTop=0;
+}
+
 function clearAdmin(){
  if(modal.open)modal.close();
  adminSerial++;clearKey();add.reset();$('#records').replaceChildren();$('#filter').value='';$('#report').textContent='';
@@ -170,6 +242,8 @@ function list(rows){
   const edit=document.createElement('button');
   edit.type='button';edit.textContent=tr('Editar ficha','Edita la fitxa');
   edit.onclick=()=>editProfile(p.num);r.append(edit);
+  const notify=document.createElement('button');notify.type='button';notify.textContent=tr('Notificar socio','Notifica el soci');
+  notify.onclick=()=>notifyMember(p.num);r.append(notify);
   function action(text,op){
    const b=document.createElement('button');b.type='button';b.textContent=text;
    b.onclick=()=>{
