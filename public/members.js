@@ -1,9 +1,80 @@
 (()=>{
 const box=$('#private'),management=$('#management'),form=$('#access'),add=$('#addMember');
-let serial=0,adminSerial=0,delay;
+let serial=0,adminSerial=0,delay,currentProfile=null;
 const msg=(id,es,ca)=>$(id).textContent=tr(es,ca);
+const pass=$('#card .pass'),details=document.createElement('section'),download=document.createElement('button'),cardState=document.createElement('p');
+details.className='member-details';
+download.type='button';download.className='downloadMemberCard';
+cardState.className='member-card-state';
+pass.append(cardState);
+pass.after(download,details);
+const memberStyle=document.createElement('style');
+memberStyle.textContent=`
+#private #card .pass{position:relative;padding:clamp(22px,6vw,36px);border-radius:8px;box-shadow:0 12px 30px #151e3620}
+#private #card .pass h2{font-size:clamp(27px,6vw,44px);line-height:1.12;overflow-wrap:anywhere}
+#private .member-card-state{margin:18px 0 0;color:#d9e7ff;font-size:14px}
+#private .downloadMemberCard{margin:18px 0 0;border-radius:4px;font-weight:bold}
+#private .member-details{margin:28px 0;padding:20px;background:#f2f4f8;border-radius:8px}
+#private .member-details h3{margin:0 0 10px;font-size:23px}
+#private .member-details dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:18px 0}
+#private .member-details dt{font-size:13px;font-weight:bold;color:#484d52}
+#private .member-details dd{margin:5px 0 0;color:#101115;white-space:pre-line;overflow-wrap:anywhere}
+#private .member-details .member-wide{grid-column:1/-1}
+#private .member-details p{margin:12px 0 0;font-size:14px}
+@media(max-width:470px){#private .member-details dl{grid-template-columns:1fr}}
+`;
+document.head.append(memberStyle);
+function statusLabel(v){return v==='active'?tr('Alta','Alta'):v==='inactive'?tr('Baja','Baixa'):tr('Sin informar','Sense informar')}
+function duesLabel(v){return v==='paid'?tr('Al día','Al dia'):v==='pending'?tr('Pendiente','Pendent'):v==='exempt'?tr('Exenta','Exempta'):tr('Sin informar','Sense informar')}
+function dateLabel(v){return /^\d{4}-\d{2}-\d{2}$/.test(v||'')?v.split('-').reverse().join('/'):'—'}
+function renderDetails(profile){
+ const fields=profile.fields||{};
+ pass.querySelector('small').textContent=tr('Carnet digital','Carnet digital');
+ cardState.textContent=tr('Estado del socio: ','Estat del soci: ')+statusLabel(fields.status);
+ download.textContent=tr('Guardar carnet (PNG)','Desa el carnet (PNG)');
+ download.hidden=fields.status!=='active';
+ details.replaceChildren();
+ const h=document.createElement('h3'),list=document.createElement('dl'),note=document.createElement('p');
+ h.textContent=tr('Mis datos','Les meves dades');
+ for(const [label,value,wide] of [
+  [tr('Correo electrónico','Correu electrònic'),fields.email,true],
+  [tr('Teléfono','Telèfon'),fields.phone],
+  [tr('Fecha de alta','Data d’alta'),dateLabel(fields.joined)],
+  [tr('Población','Població'),fields.city],
+  [tr('Provincia','Província'),fields.province],
+  [tr('Estado de socio','Estat de soci'),statusLabel(fields.status)],
+  [tr('Cuota','Quota'),duesLabel(fields.dues)],
+  [tr('Mis vehículos BMW','Els meus vehicles BMW'),fields.vehicles,true]
+ ]){
+  const item=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
+  if(wide)item.className='member-wide';
+  dt.textContent=label;dd.textContent=typeof value==='string'&&value.trim()?value:'—';
+  item.append(dt,dd);list.append(item);
+ }
+ note.textContent=tr('Estos son los datos registrados por el club. Si hay algún error, contacta con administración.','Aquestes són les dades registrades pel club. Si hi ha cap error, contacta amb administració.');
+ details.append(h,list,note);
+}
+download.onclick=()=>{
+ const p=currentProfile;
+ if(!p||p.fields?.status!=='active'||$('#card').hidden||box.hidden||location.hash!=='#socios'||p.expiry<=Date.now())return;
+ // Generate only the identity card on-device; never include contact data or credentials.
+ const c=document.createElement('canvas');c.width=1080;c.height=680;
+ const g=c.getContext('2d');if(!g)return;
+ const bg=g.createLinearGradient(0,0,1080,680);bg.addColorStop(0,'#101115');bg.addColorStop(1,'#11276d');g.fillStyle=bg;g.fillRect(0,0,1080,680);
+ for(const [x,color] of [[56,'#67c9ff'],[110,'#193bc1'],[164,'#e52739']]){g.fillStyle=color;g.beginPath();g.moveTo(x+14,58);g.lineTo(x+62,58);g.lineTo(x+48,97);g.lineTo(x,97);g.fill()}
+ g.fillStyle='#fff';g.font='bold 31px Arial';g.fillText('BMW CAR CLUB CATALUNYA',248,88,780);
+ g.font='bold 25px Arial';g.fillText(tr('CARNET DIGITAL','CARNET DIGITAL'),58,174);
+ const name=String(p.name), maxWidth=956;let size=65,lines=[];
+ function wrap(){const result=[];let line='';for(const word of name.split(/\s+/)){const trial=line?line+' '+word:word;if(line&&g.measureText(trial).width>maxWidth){result.push(line);line=word}else line=trial}if(line)result.push(line);return result}
+ do{g.font='bold '+size+'px Arial';lines=wrap();if(lines.length<=3&&lines.every(l=>g.measureText(l).width<=maxWidth))break;size-=3}while(size>24);
+ lines.slice(0,3).forEach((line,i)=>g.fillText(line,58,265+i*(size+10),maxWidth));
+ g.font='bold 33px Arial';g.fillText(tr('Número de socio · ','Número de soci · ')+p.num,58,525,maxWidth);
+ g.font='22px Arial';g.fillStyle='#d9e7ff';g.fillText(tr('Identificación del club · Consulta de vigencia en la web','Identificació del club · Consulta de vigència al web'),58,600,maxWidth);
+ g.fillStyle='#67c9ff';g.fillRect(0,665,1080,15);
+ const a=document.createElement('a');a.download='BMW-Car-Club-Catalunya-'+p.num+'.png';a.href=c.toDataURL('image/png');a.click();
+};
 function wipe(){
- clearTimeout(delay);serial++;
+ clearTimeout(delay);serial++;currentProfile=null;details.replaceChildren();cardState.textContent='';download.hidden=true;
  $('#choose').hidden=true;$('#choose').reset();$('#passwordError').textContent='';
  $('#card').hidden=true;form.hidden=true;form.reset();
  $('#fullName').textContent=$('#memberId').textContent=$('#feedback').textContent='';
@@ -18,6 +89,7 @@ function show(profile){
  $('#fullName').textContent=profile.name;
  $('#memberId').textContent=profile.num;
  $('#card').hidden=false;
+ currentProfile=profile;renderDetails(profile);
  delay=setTimeout(refresh,Math.min(60000,Math.max(1000,profile.expiry-Date.now()+500)));
 }
 function failed(e){
@@ -378,7 +450,7 @@ management.ontoggle=()=>{if(management.open&&!management.hidden)reload()};
 sync();
 window.addEventListener('hashchange',routeMember);
 document.querySelectorAll('.languages button').forEach(b=>b.addEventListener('click',()=>{
- if(!box.hidden)$('.copy').hidden=true;
+ if(!box.hidden){$('.copy').hidden=true;if(currentProfile)renderDetails(currentProfile)}
  if(management.open&&!management.hidden)reload();
 }));
 window.addEventListener('pagehide',()=>{wipe();clearAdmin()});
