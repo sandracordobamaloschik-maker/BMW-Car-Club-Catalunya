@@ -237,7 +237,7 @@ async function editProfile(num){
   field.name=k;field.required=k==='name';field.value=k==='name'?p.name:p.fields[k]||'';
   label.append(field);f.querySelector('.fields').append(label);
  }
- f.querySelector('p').textContent=tr('Solo el nombre es obligatorio. Para retirar el acceso a la web, usa Suspender en el listado.','Només el nom és obligatori. Per retirar l’accés al web, fes servir Suspèn a la llista.');
+ f.querySelector('p').textContent=tr('La baja retira el acceso y los carnets. Si dejas la fecha de baja vacía se usará la de hoy. Para volver, selecciona Alta, borra la fecha de baja, guarda y pulsa Reactivar en la lista.','La baixa retira l’accés i els carnets. Si deixes la data de baixa buida es farà servir la d’avui. Per tornar, selecciona Alta, esborra la data de baixa, desa i prem Reactiva a la llista.');
  submit.textContent=tr('Guardar cambios','Desa els canvis');
  cancel.textContent=tr('Cancelar','Cancel·la');
  cancel.onclick=()=>modal.close();
@@ -245,6 +245,10 @@ async function editProfile(num){
  f.onsubmit=async e=>{
   e.preventDefault();
   const {name,...fields}=Object.fromEntries(new FormData(f));
+  if(fields.status!=='inactive'&&(fields.left||(p.fields.status==='inactive'&&!fields.status))){
+   f.querySelector('[role=alert]').textContent=tr('Para volver al club selecciona Alta y borra la fecha de baja.','Per tornar al club selecciona Alta i esborra la data de baixa.');return;
+  }
+  if(fields.status==='inactive'&&(p.active||p.fields.status!=='inactive')&&!confirmLeave(p))return;
   submit.disabled=cancel.disabled=true;
   try{
    await api('members',{action:'edit',num,name,version:p.version,fields});
@@ -523,9 +527,14 @@ function clearAdmin(){
  if(modal.open)modal.close();
  adminSerial++;clearKey();add.reset();$('#records').replaceChildren();$('#filter').value='';$('#report').textContent='';
 }
+function confirmLeave(p){
+ return confirm(tr('¿Dar de baja a ','Vols donar de baixa ')+p.num+' · '+p.name+'?\n'+tr('Se cerrará su sesión y se retirarán el acceso y los carnets digitales. Se conservarán la ficha y las cuotas.','Es tancarà la sessió i es retiraran l’accés i els carnets digitals. Es conservaran la fitxa i les quotes.'));
+}
+$('#memberFilter').onchange=filter;
 function filter(){
+ const mode=$('#memberFilter').value;
  const q=$('#filter').value.toLowerCase().trim();
- for(const r of $('#records').children)r.hidden=!r.firstChild.textContent.toLowerCase().includes(q);
+ for(const r of $('#records').children)r.hidden=(mode&&!r.dataset.modes.split(" ").includes(mode))||!r.firstChild.textContent.toLowerCase().includes(q);
 }
 $('#filter').oninput=filter;
 function list(rows){
@@ -534,7 +543,9 @@ function list(rows){
   const r=document.createElement('div'),label=document.createElement('strong');
   label.textContent=p.num+' · '+p.name;r.append(label);
   const state=document.createElement('span');
-  state.textContent=p.active?(p.pending?tr('Clave provisional','Clau provisional'):tr('Activo','Actiu')):tr('Suspendido','Suspès');r.append(state);
+  const left=p.status==='inactive';
+  r.dataset.modes=left?'inactive':p.active?'current':'current disabled';
+  state.textContent=left?statusLabel(p.status)+(p.left?' · '+dateLabel(p.left):'')+(p.active?tr(' · Acceso aún habilitado',' · Accés encara habilitat'):''):p.active?(p.pending?tr('Clave provisional','Clau provisional'):tr('Activo','Actiu')):tr('Suspendido','Suspès');r.append(state);
   const edit=document.createElement('button');
   edit.type='button';edit.textContent=tr('Editar ficha','Edita la fitxa');
   edit.onclick=()=>editProfile(p.num);r.append(edit);
@@ -547,8 +558,15 @@ function list(rows){
      save({num:p.num,version:p.version,action:op});
    };r.append(b);
   }
-  action(p.active?tr('Nueva clave','Nova clau'):tr('Reactivar','Reactiva'),'renew');
+  if(!left)action(p.active?tr('Nueva clave','Nova clau'):tr('Reactivar','Reactiva'),'renew');
   if(p.active)action(tr('Suspender','Suspèn'),'disable');
+  if(!left||p.active||!p.left){
+   const b=document.createElement('button');b.type='button';
+   b.textContent=left?tr('Completar baja','Completa la baixa'):tr('Dar de baja','Dona de baixa');
+   b.style.background='#ac1928';
+   b.onclick=()=>{if(confirmLeave(p))save({action:'leave',num:p.num,version:p.version})};
+   r.append(b);
+  }
   $('#records').append(r);
  }
  filter();
@@ -556,7 +574,8 @@ function list(rows){
 }
 function problem(e){
  if(e===401){error(e);clearAdmin();return}
- if(e===409)msg('#report','Número duplicado o ficha modificada. Actualiza la lista.','Número duplicat o fitxa modificada. Actualitza la llista.');
+ if(e===400)msg('#report','Revisa las fechas de alta y baja en Editar ficha.','Revisa les dates d’alta i baixa a Edita la fitxa.');
+ else if(e===409)msg('#report','Número duplicado o ficha modificada. Actualiza la lista.','Número duplicat o fitxa modificada. Actualitza la llista.');
  else msg('#report','No se pudo completar la operación. Actualiza la lista.','No s’ha pogut completar l’operació. Actualitza la llista.');
 }
 async function reload(){
@@ -576,7 +595,8 @@ async function save(data){
   if(result.key){
    $('#issuedNum').textContent=result.num;$('#issuedKey').value=result.key;
    $('#issued').hidden=false;$('#issuedKey').focus();$('#issuedKey').select();
-  }else msg('#report','Acceso suspendido.','Accés suspès.');
+  }else if(result.left)msg('#report','Baja registrada · '+result.num+' · '+dateLabel(result.left),'Baixa registrada · '+result.num+' · '+dateLabel(result.left));
+  else msg('#report','Acceso suspendido.','Accés suspès.');
   await reload();
  }catch(e){if(n===adminSerial)problem(e)}finally{busy=false}
 }

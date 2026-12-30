@@ -204,6 +204,7 @@ header{height:auto;min-height:74px;padding:12px 4%;gap:4px}
 <button id="forget" data-ca="Amaga la clau">Ocultar clave</button></div>
 <p id="report" role="status"></p>
 <label><span data-ca="Cerca per nom o número">Buscar por nombre o número</span><input type="search" id="filter"></label>
+<label><span data-ca="Filtra els socis">Filtrar socios</span><select id="memberFilter"><option value="" data-ca="Tots">Todos</option><option value="current" data-ca="Sense baixa">Sin baja</option><option value="inactive" data-ca="Baixes">Bajas</option><option value="disabled" data-ca="Accés suspès sense baixa">Acceso suspendido sin baja</option></select></label>
 <button id="refreshList" data-ca="Actualitza la llista">Actualizar lista</button>
 <div id="records"></div></details>
 <form id="editor" hidden>
@@ -278,7 +279,7 @@ document.querySelectorAll('.languages button').forEach(b=>b.onclick=()=>{
 onhashchange=()=>{render();$('main').focus({preventScroll:true});scrollTo(0,0)};
 document.addEventListener('click',e=>{if(e.target.closest('a')?.hash==='#inicio')scrollTo(0,0)});
 render();
-</script><script src="/admin.js?v=3"></script><script src="/members.js?v=3"></script><script>
+</script><script src="/admin.js?v=3"></script><script src="/members.js?v=4"></script><script>
 (()=>{
  const editor=$('#editor'),group=$('#management'),tools=$('#adminTools');
  function select(members){

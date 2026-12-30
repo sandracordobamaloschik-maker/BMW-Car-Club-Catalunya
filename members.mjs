@@ -159,19 +159,45 @@ function manageDues(ctx,db,data,session){
  return out({num,year,...after});
 }
 
+function archive(ctx,db,num,name,fields){
+ const now=Date.now();
+ const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Madrid'}).format(now);
+ fields.status='inactive';
+ fields.left=fields.left||today;
+ if(!realDate(fields.left)||fields.left>today||fields.joined>fields.left)return out({},400);
+ ctx.storage.transactionSync(()=>{
+  db('UPDATE members SET name=?,secret=NULL,session=NULL,expiry=NULL,version=version+1 WHERE num=?',name,num);
+  db('INSERT OR REPLACE INTO member_profiles(num,detail) VALUES(?,?)',num,JSON.stringify(fields));
+  if(!hasTable(db,'member_dues'))return;
+  ledgerTables(db);
+  for(const row of db('SELECT * FROM member_dues WHERE num=? AND issued_at IS NOT NULL',num)){
+   const before=annualRow(row),after={...before,issuedAt:null,version:before.version+1};
+   db('UPDATE member_dues SET issued_at=NULL,updated_at=?,version=? WHERE num=? AND year=?',now,after.version,num,row.year);
+   db('INSERT INTO member_dues_history(num,year,changed_at,previous,current) VALUES(?,?,?,?,?)',num,row.year,now,JSON.stringify(before),JSON.stringify(after));
+  }
+ });
+ return out({num,left:fields.left});
+}
+
 export async function manage(ctx,req,data,session){
  const db=database(ctx);
- if(req.method==='GET')return out(db(`SELECT num,name,secret IS NOT NULL AS active,(secret NOT LIKE 'pb1:%' AND secret NOT LIKE 'sc1:%') AS pending,version FROM members ORDER BY name COLLATE NOCASE,num`));
+ if(req.method==='GET'){
+  const extra=hasTable(db,'member_profiles')?`json_extract(p.detail,'$.status') AS status,json_extract(p.detail,'$.left') AS "left"`:'NULL AS status,NULL AS "left"';
+  const join=hasTable(db,'member_profiles')?'LEFT JOIN member_profiles p ON p.num=m.num':'';
+  return out(db(`SELECT m.num,name,${extra},secret IS NOT NULL AS active,(secret NOT LIKE 'pb1:%' AND secret NOT LIKE 'sc1:%') AS pending,version FROM members m ${join} ORDER BY name COLLATE NOCASE,m.num`));
+ }
  const num=normalize(data?.num),name=typeof data?.name==='string'?data.name.trim():'';
  const action=data?.action;
  if(['duesList','duesHistory','duesSave'].includes(action))return manageDues(ctx,db,data,session);
- if(action==='profile'||action==='edit'){
+ if(['profile','edit','leave'].includes(action)){
   if(!/^[A-Z0-9-]{1,24}$/.test(num))return out({},400);
   db('CREATE TABLE IF NOT EXISTS member_profiles (num TEXT PRIMARY KEY, detail TEXT NOT NULL)');
   const [row]=db(`SELECT m.name,m.version,m.secret IS NOT NULL AS active,(m.secret NOT LIKE 'pb1:%' AND m.secret NOT LIKE 'sc1:%') AS pending,p.detail FROM members m LEFT JOIN member_profiles p ON p.num=m.num WHERE m.num=?`,num);
   if(!row)return out({},404);
   if(action==='profile')return out({num,name:row.name,version:row.version,active:!!row.active,pending:!!row.pending,fields:JSON.parse(row.detail||'{}')});
   if(row.version!==data.version)return out({},409);
+  const previous=JSON.parse(row.detail||'{}');
+  if(action==='leave')return archive(ctx,db,num,row.name,previous);
   if(!name||name.length>80||!data.fields)return out({},400);
   const fields={};
   for(const [k,max] of Object.entries({email:254,phone:32,doc:24,birth:10,address:180,zip:16,city:100,province:100,vehicles:800,joined:10,left:10,dues:12,status:12})){
@@ -186,6 +212,8 @@ export async function manage(ctx,req,data,session){
      (fields.email&&!/^[^\s@]+@[^\s@]+$/.test(fields.email))||
      !['','paid','pending','exempt'].includes(fields.dues)||
      !['','active','inactive'].includes(fields.status))return out({},400);
+  if(fields.status==='inactive')return archive(ctx,db,num,name,fields);
+  if(fields.left||(previous.status==='inactive'&&fields.status!=='active'))return out({},400);
   ctx.storage.transactionSync(()=>{
    db('UPDATE members SET name=?,version=version+1 WHERE num=?',name,num);
    db('INSERT OR REPLACE INTO member_profiles(num,detail) VALUES(?,?)',num,JSON.stringify(fields));
@@ -203,6 +231,7 @@ export async function manage(ctx,req,data,session){
   result=db('INSERT OR IGNORE INTO members(num,name,secret) VALUES(?,?,?) RETURNING num',num,name,secret);
  }else{
   if(!Number.isSafeInteger(data.version))return out({},400);
+  if(key&&readStatus(db,num)==='inactive')return out({},409);
   const condition=action==='renewPending'?" AND secret IS NOT NULL AND secret NOT LIKE 'pb1:%' AND secret NOT LIKE 'sc1:%'":"";
   result=db('UPDATE members SET secret=?,session=NULL,expiry=NULL,version=version+1 WHERE num=? AND version=?'+condition+' RETURNING num',secret,num,data.version);
  }
