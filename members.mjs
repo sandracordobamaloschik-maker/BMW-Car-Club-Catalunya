@@ -29,7 +29,13 @@ function ownProfile(db,row){
   }
  }
  }catch{/* Profile unavailable: retain access without claiming membership status. */}
- return {num,name,expiry,fields};
+ const seasons=[];
+ try{
+  if(hasTable(db,'member_dues'))for(const item of db('SELECT year,status,category,amount_cents,paid_on,issued_at FROM member_dues WHERE num=? ORDER BY year DESC',num)){
+   seasons.push({year:item.year,status:item.status,category:item.category,amountCents:item.amount_cents,paidOn:item.paid_on,cardIssued:!!item.issued_at&&fields.status==='active'&&['paid','exempt'].includes(item.status)&&!!item.category});
+  }
+ }catch{}
+ return {num,name,expiry,fields,seasons};
 }
 export async function member(ctx,req,path,data){
  const db=database(ctx);
@@ -99,11 +105,66 @@ async function deriveLegacy(password,salt){
  const bits=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',iterations:600000,salt:bytes(salt)},key,256);
  return 'pb1:'+salt+':'+Array.from(new Uint8Array(bits),b=>b.toString(16).padStart(2,'0')).join('');
 }
+
+const hasTable=(db,name)=>db("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",name).length>0;
+const categories=['individual','family-primary','family-beneficiary'];
+function readStatus(db,num){
+ if(!hasTable(db,'member_profiles'))return '';
+ const [p]=db('SELECT detail FROM member_profiles WHERE num=?',num);
+ try{const fields=JSON.parse(p?.detail||'{}');return ['active','inactive'].includes(fields?.status)?fields.status:''}catch{return ''}
+}
+function ledgerTables(db){
+ db("CREATE TABLE IF NOT EXISTS member_dues (num TEXT NOT NULL, year INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','paid','exempt')), category TEXT NOT NULL, amount_cents INTEGER, paid_on TEXT NOT NULL, issued_at INTEGER, updated_at INTEGER NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(num,year))");
+ db('CREATE TABLE IF NOT EXISTS member_dues_history (id INTEGER PRIMARY KEY AUTOINCREMENT, num TEXT NOT NULL, year INTEGER NOT NULL, changed_at INTEGER NOT NULL, previous TEXT NOT NULL, current TEXT NOT NULL)');
+ db('CREATE INDEX IF NOT EXISTS member_dues_history_lookup ON member_dues_history(num,year,id)');
+}
+const yearOK=y=>Number.isSafeInteger(y)&&y>=2000&&y<=2100;
+const realDate=v=>typeof v==='string'&&(!v||(/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v));
+function annualRow(row){
+ if(!row)return {status:'',category:'',amountCents:null,paidOn:'',issuedAt:null,version:0};
+ return {status:row.status,category:row.category,amountCents:row.amount_cents,paidOn:row.paid_on,issuedAt:row.issued_at,version:row.version};
+}
+function manageDues(ctx,db,data,session){
+ const year=data.year,action=data.action,num=normalize(data.num);
+ if(!yearOK(year))return out({},400);
+ if(ctx.storage.kv.get('session')?.token!==session.token||session.until<=Date.now())return out({},401);
+ const exists=hasTable(db,'member_dues');
+ if(action==='duesList'){
+  const records=exists?db('SELECT * FROM member_dues WHERE year=?',year):[];
+  const byNum=new Map(records.map(row=>[row.num,row]));
+  return out(db('SELECT num,name,secret IS NOT NULL AS enabled FROM members ORDER BY name COLLATE NOCASE,num').map(m=>({num:m.num,name:m.name,enabled:!!m.enabled,memberStatus:readStatus(db,m.num),...annualRow(byNum.get(m.num))})));
+ }
+ if(!/^[A-Z0-9-]{1,24}$/.test(num))return out({},400);
+ const [m]=db('SELECT num,secret IS NOT NULL AS enabled FROM members WHERE num=?',num);
+ if(!m)return out({},404);
+ if(action==='duesHistory'){
+  if(!hasTable(db,'member_dues_history'))return out([]);
+  return out(db('SELECT changed_at,previous,current FROM member_dues_history WHERE num=? AND year=? ORDER BY id DESC',num,year).map(r=>({changedAt:r.changed_at,previous:JSON.parse(r.previous),current:JSON.parse(r.current)})));
+ }
+ const {status,category,amountCents,paidOn,issueCard,version}=data;
+ if(!['pending','paid','exempt'].includes(status)||!['',...categories].includes(category)||
+  !(amountCents===null||(Number.isSafeInteger(amountCents)&&amountCents>=0&&amountCents<=99999999))||
+  !realDate(paidOn)||(paidOn&&status!=='paid')||(status==='exempt'&&amountCents!==null&&amountCents!==0)||
+  typeof issueCard!=='boolean'||!Number.isSafeInteger(version)||version<0)return out({},400);
+ if(issueCard&&(!m.enabled||readStatus(db,num)!=='active'||!categories.includes(category)||!['paid','exempt'].includes(status)))return out({},400);
+ const before=annualRow(exists?db('SELECT * FROM member_dues WHERE num=? AND year=?',num,year)[0]:undefined);
+ if(before.version!==version)return out({},409);
+ const now=Date.now();
+ const after={status,category,amountCents,paidOn,issuedAt:issueCard?(before.issuedAt||now):null,version:version+1};
+ ctx.storage.transactionSync(()=>{
+  ledgerTables(db);
+  db('INSERT INTO member_dues (num,year,status,category,amount_cents,paid_on,issued_at,updated_at,version) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(num,year) DO UPDATE SET status=excluded.status,category=excluded.category,amount_cents=excluded.amount_cents,paid_on=excluded.paid_on,issued_at=excluded.issued_at,updated_at=excluded.updated_at,version=excluded.version',num,year,status,category,amountCents,paidOn,after.issuedAt,now,after.version);
+  db('INSERT INTO member_dues_history(num,year,changed_at,previous,current) VALUES(?,?,?,?,?)',num,year,now,JSON.stringify(before),JSON.stringify(after));
+ });
+ return out({num,year,...after});
+}
+
 export async function manage(ctx,req,data,session){
  const db=database(ctx);
  if(req.method==='GET')return out(db(`SELECT num,name,secret IS NOT NULL AS active,(secret NOT LIKE 'pb1:%' AND secret NOT LIKE 'sc1:%') AS pending,version FROM members ORDER BY name COLLATE NOCASE,num`));
  const num=normalize(data?.num),name=typeof data?.name==='string'?data.name.trim():'';
  const action=data?.action;
+ if(['duesList','duesHistory','duesSave'].includes(action))return manageDues(ctx,db,data,session);
  if(action==='profile'||action==='edit'){
   if(!/^[A-Z0-9-]{1,24}$/.test(num))return out({},400);
   db('CREATE TABLE IF NOT EXISTS member_profiles (num TEXT PRIMARY KEY, detail TEXT NOT NULL)');
