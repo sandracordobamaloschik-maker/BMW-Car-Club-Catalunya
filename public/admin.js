@@ -1,4 +1,4 @@
-let saved={},timer,revision=0,loaded=false;
+let saved={},timer,revision=0,loaded=false,profileTimer,profileSerial=0;
 const tr=(a,b)=>lang===1?a:b;
 const message=(a,b)=>$('#status').textContent=tr(a,b);
 const picker=$('#page');
@@ -10,6 +10,8 @@ async function api(path,data){
  return res.json();
 }
 function apply(){
+ // Also protect an older cached page shell until the user reloads it.
+ document.querySelectorAll('#list a[href="#administracion"], .grid a[href="#administracion"], nav a[href="#administracion"]').forEach(el=>el.remove());
  const code=document.documentElement.lang;
  const current=location.hash.slice(1);
  $('#intro p').textContent=saved.club?.[code]||$('#intro p').dataset[code];
@@ -28,7 +30,7 @@ function fill(){
 }
 picker.onchange=fill;
 function lock(){
- clearTimeout(timer);
+ clearTimeout(timer);if($('#adminBackProfile'))$('#adminBackProfile').hidden=true;
  $('#editor').hidden=true;
  $('#login').hidden=false;
  $('#editor').reset();
@@ -49,7 +51,7 @@ async function session(){
   const result=await api('session');
   await load();
   if($('#admin').hidden)return;
-  $('#login').hidden=true;$('#editor').hidden=false;fill();
+  $('#login').hidden=true;$('#editor').hidden=false;if($('#adminBackProfile'))$('#adminBackProfile').hidden=false;fill();
   clearTimeout(timer);timer=setTimeout(()=>error(401),Math.max(0,result.until-Date.now()));
  }catch(e){if(e===401){lock();message('Acceso restringido','Accés restringit')}else error(e)}
 }
@@ -71,11 +73,49 @@ $('#editor').onsubmit=async e=>{
   message('Textos publicados','Textos publicats');
  }catch(e){error(e)}finally{btn.disabled=picker.disabled=false}
 };
+// Admin navigation is only offered in the private profile after a server-side session check.
+function clearAdminProfile(){
+ profileSerial++;clearTimeout(profileTimer);
+ if($('#adminProfileMenu'))$('#adminProfileMenu').hidden=true;if($('#adminProfileStatus'))$('#adminProfileStatus').textContent='';
+}
+async function refreshAdminProfile(){
+ clearTimeout(profileTimer);
+ const seq=++profileSerial;
+ if(location.hash!=='#socios'||!$('#adminProfileMenu')){clearAdminProfile();return}
+ try{
+  const result=await api('session');
+  if(seq!==profileSerial||location.hash!=='#socios')return;
+  if(!Number.isFinite(result.until)||result.until<=Date.now()){clearAdminProfile();return}
+  $('#adminProfileMenu').hidden=false;
+  profileTimer=setTimeout(refreshAdminProfile,Math.min(60000,Math.max(1000,result.until-Date.now()+100)));
+ }catch{if(seq===profileSerial)clearAdminProfile()}
+}
+if($('#adminProfileExit'))$('#adminProfileExit').onclick=async()=>{
+ clearTimeout(profileTimer);const seq=++profileSerial;
+ try{await api('logout',{});if(seq===profileSerial)clearAdminProfile()}
+ catch(err){
+  if(seq!==profileSerial)return;
+  if(err===401)clearAdminProfile();
+  else{
+   $('#adminProfileStatus').textContent=tr('No se pudo cerrar la sesión de administración. Inténtalo de nuevo.','No s’ha pogut tancar la sessió d’administració. Torna-ho a provar.');
+   profileTimer=setTimeout(refreshAdminProfile,30000);
+  }
+ }
+};
 function route(){
+ clearAdminProfile();
  apply();
  if(!$('#admin').hidden)session();
- else{lock();$('#login').hidden=true;load().catch(()=>{});}
+ else{
+  lock();$('#login').hidden=true;load().catch(()=>{});
+  if(location.hash==='#socios')refreshAdminProfile();
+ }
 }
+document.addEventListener('visibilitychange',()=>{
+ if(!document.hidden&&location.hash==='#socios')refreshAdminProfile();
+});
+window.addEventListener('pagehide',clearAdminProfile);
+window.addEventListener('pageshow',e=>{if(e.persisted&&location.hash==='#socios')refreshAdminProfile()});
 window.addEventListener('hashchange',route);
 document.querySelectorAll('.languages button').forEach(b=>b.addEventListener('click',apply));
 route();
