@@ -35,10 +35,19 @@ function ownProfile(ctx,db,row){
    seasons.push({version:item.version,year:item.year,status:item.status,category:item.category,amountCents:item.amount_cents,paidOn:item.paid_on,cardIssued:!!item.issued_at&&fields.status==='active'&&['paid','exempt'].includes(item.status)&&!!item.category});
   }
  }catch{}
+ for(const s of seasons)Object.assign(s,seasonView(s.year,s));
  const reports=hasTable(db,'fee_reports')?db('SELECT * FROM fee_reports WHERE num=?',num):[];
- for(const s of seasons)if(s.status==='pending')s.report=reports.find(r=>r.year===s.year&&r.version===s.version)?.method;
+ for(const s of seasons)if(s.status==='pending'&&!s.review)s.report=reports.find(r=>r.year===s.year&&r.version===s.version)?.method;
  const canPay=fields.status!=='inactive'&&seasons.some(s=>s.status==='pending'&&s.amountCents>0&&!s.report);
  return {num,name,expiry,fields,seasons,payments:canPay?methods(ctx):null};
+}
+function tariff(category){
+ return category==='family-beneficiary'?500:['individual','family-primary'].includes(category)?2500:null;
+}
+function seasonView(year,row){
+ if(year===2026)return {...row,status:'exempt',amountCents:0,paidOn:'',priorStatus:row.status};
+ if(year===2025&&row.status==='pending'&&row.amountCents!==tariff(row.category))return {...row,amountCents:null,review:true};
+ return row;
 }
 function methods(ctx){
  return ctx.storage.kv.get('paymentMethods')||{version:0,holder:'',bizum:'',iban:''};
@@ -65,7 +74,7 @@ function reportPayment(ctx,db,num,data){
  if(!['bizum','iban'].includes(data?.method)||!yearOK(data.year))return out({},400);
  if(!config[data.method]||config.version!==data.configVersion||readStatus(db,num)==='inactive'||!hasTable(db,'member_dues'))return out({},409);
  const [due]=db("SELECT * FROM member_dues WHERE num=? AND year=? AND status='pending'",num,data.year);
- if(!due||!due.amount_cents||due.version!==data.version)return out({},409);
+ if(!due||due.year===2026||(due.year===2025&&due.amount_cents!==tariff(due.category))||!due.amount_cents||due.version!==data.version)return out({},409);
  db('CREATE TABLE IF NOT EXISTS fee_reports(num TEXT,year INTEGER,version INTEGER,method TEXT,reported INTEGER,PRIMARY KEY(num,year,version))');
  const result=db('INSERT OR IGNORE INTO fee_reports VALUES(?,?,?,?,?) RETURNING method',num,due.year,due.version,data.method,Date.now());
  return result.length?out({reported:true}):out({},409);
@@ -167,7 +176,7 @@ function manageDues(ctx,db,data,session){
  if(action==='duesList'){
   const records=exists?db('SELECT * FROM member_dues WHERE year=?',year):[];
   const byNum=new Map(records.map(row=>[row.num,row]));
-  return out(db('SELECT num,name,secret IS NOT NULL AS enabled FROM members ORDER BY name COLLATE NOCASE,num').map(m=>({num:m.num,name:m.name,enabled:!!m.enabled,memberStatus:readStatus(db,m.num),...annualRow(byNum.get(m.num))})));
+  return out(db('SELECT num,name,secret IS NOT NULL AS enabled FROM members ORDER BY name COLLATE NOCASE,num').map(m=>({num:m.num,name:m.name,enabled:!!m.enabled,memberStatus:readStatus(db,m.num),...seasonView(year,annualRow(byNum.get(m.num)))})));
  }
  if(!/^[A-Z0-9-]{1,24}$/.test(num))return out({},400);
  const [m]=db('SELECT num,version,secret IS NOT NULL AS enabled FROM members WHERE num=?',num);
@@ -181,6 +190,8 @@ function manageDues(ctx,db,data,session){
   !(amountCents===null||(Number.isSafeInteger(amountCents)&&amountCents>=0&&amountCents<=99999999))||
   !realDate(paidOn)||(paidOn&&status!=='paid')||(status==='exempt'&&amountCents!==null&&amountCents!==0)||
   typeof issueCard!=='boolean'||!Number.isSafeInteger(version)||version<0)return out({},400);
+ if(year===2026&&(status!=='exempt'||amountCents||paidOn))return out({},400);
+ if(year===2025&&status!=='exempt'&&(!category||amountCents!==tariff(category)))return out({},400);
  const markPaid=data.markPaid===true;
  const currentStatus=readStatus(db,num);
  if(markPaid&&(status!=='paid'||currentStatus==='inactive'||data.memberVersion!==m.version))return out({},409);
@@ -231,8 +242,8 @@ export async function manage(ctx,req,data,session){
   const join=hasTable(db,'member_profiles')?'LEFT JOIN member_profiles p ON p.num=m.num':'';
   const year=Number(new URL(req.url).searchParams.get('year'));
   if(year&&!yearOK(year))return out({},400);
-  const fees=year&&hasTable(db,'member_dues');
-  const fee=fees?'(SELECT d.status FROM member_dues d WHERE d.num=m.num AND d.year=?)':'NULL';
+  const fees=year!==2026&&year&&hasTable(db,'member_dues');
+  const fee=fees?'(SELECT d.status FROM member_dues d WHERE d.num=m.num AND d.year=?)':year===2026?"'exempt'":'NULL';
   const report=fees&&hasTable(db,'fee_reports')?"(SELECT r.method FROM fee_reports r JOIN member_dues d USING(num,year,version) WHERE r.num=m.num AND r.year=? AND d.status='pending')":'NULL';
   return out(db(`SELECT m.num,name,${report} AS report,${fee} AS feeStatus,${extra},secret IS NOT NULL AS active,(secret NOT LIKE 'pb1:%' AND secret NOT LIKE 'sc1:%') AS pending,version FROM members m ${join} ORDER BY name COLLATE NOCASE,m.num`,...(report!=='NULL'?[year]:[]),...(fees?[year]:[])));
  }

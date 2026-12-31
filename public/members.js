@@ -28,6 +28,9 @@ memberStyle.textContent=`
 `;
 document.head.append(memberStyle);
 function statusLabel(v){return v==='active'?tr('Alta','Alta'):v==='inactive'?tr('Baja','Baixa'):tr('Sin informar','Sense informar')}
+function seasonNote(y){
+ return Number(y)===2026?tr('2026 · Sin cuota para todos los socios (0,00 €)','2026 · Sense quota per a tots els socis (0,00 €)'):Number(y)===2025?tr('2025 · Titulares 25,00 € · Beneficiarios 5,00 €','2025 · Titulars 25,00 € · Beneficiaris 5,00 €'):'';
+}
 function duesLabel(v){return v==='paid'?tr('Al día','Al dia'):v==='pending'?tr('Pendiente','Pendent'):v==='exempt'?tr('Exenta','Exempta'):tr('Sin informar','Sense informar')}
 const categoryLabel=v=>v==='individual'?tr('Titular · Individual','Titular · Individual'):v==='family-primary'?tr('Titular · Familiar','Titular · Familiar'):v==='family-beneficiary'?tr('Beneficiario · Familiar','Beneficiari · Familiar'):tr('Sin informar','Sense informar');
 const feeAmount=v=>Number.isSafeInteger(v)?new Intl.NumberFormat(lang===2?'ca-ES':'es-ES',{style:'currency',currency:'EUR'}).format(v/100):'—';
@@ -99,6 +102,9 @@ function renderDetails(profile){
  const seasons=Array.isArray(profile.seasons)?profile.seasons:[];
  const section=document.createElement('section');section.className='member-season';
  const sh=document.createElement('h3');sh.textContent=tr('Mis cuotas, pagos y carnets','Les meves quotes, pagaments i carnets');section.append(sh);
+ for(const year of [2025,2026]){
+  const note=document.createElement('p');note.textContent=seasonNote(year);section.append(note);
+ }
  if(!seasons.length){
   const n=document.createElement('p');n.textContent=tr('Todavía no hay cuotas anuales registradas.','Encara no hi ha quotes anuals registrades.');section.append(n);
  }
@@ -520,13 +526,15 @@ function openDues(target=null,preset='pending'){
   if(!alive())return;
   list.replaceChildren();
   const counted=k=>rows.filter(r=>r.status===k).length;
-  summary.textContent=loadedYear+' · '+tr('Al día ','Al dia ')+counted('paid')+' · '+tr('Pendientes ','Pendents ')+counted('pending')+' · '+tr('Exentas ','Exemptes ')+counted('exempt')+' · '+tr('Sin registrar ','Sense registrar ')+counted('')+' · '+tr('Carnets disponibles ','Carnets disponibles ')+rows.filter(effectiveIssued).length;
+  summary.textContent=(seasonNote(loadedYear)||loadedYear)+' · '+tr('Al día ','Al dia ')+counted('paid')+' · '+tr('Pendientes ','Pendents ')+counted('pending')+' · '+tr('Exentas ','Exemptes ')+counted('exempt')+' · '+tr('Sin registrar ','Sense registrar ')+counted('')+' · '+tr('Carnets disponibles ','Carnets disponibles ')+rows.filter(effectiveIssued).length;
   const q=search.value.trim().toLowerCase();
   for(const p of rows){
    if((status.value!=='all'&&p.status!==status.value)||!(p.name+' '+p.num).toLowerCase().includes(q))continue;
    const row=document.createElement('div'),h=document.createElement('strong'),info=document.createElement('p'),btn=document.createElement('button');
    row.className='dues-row';h.textContent=p.num+' · '+p.name;
    info.textContent=(p.status?duesLabel(p.status):tr('Sin registrar','Sense registrar'))+' · '+feeAmount(p.amountCents)+' · '+categoryLabel(p.category)+' · '+(effectiveIssued(p)?tr('Carnet emitido','Carnet emès'):tr('Carnet no disponible','Carnet no disponible'));
+   if(loadedYear===2026&&p.priorStatus&&p.priorStatus!=='exempt')info.textContent+=tr(' · Revisar historial anterior',' · Revisa l’historial anterior');
+   if(p.review)info.textContent+=tr(' · Revisar importe',' · Revisa l’import');
    btn.type='button';btn.textContent=tr('Editar cuota y carnet','Edita la quota i el carnet');btn.onclick=()=>editor(p);
    row.append(h,info,btn);list.append(row);
   }
@@ -563,7 +571,20 @@ function openDues(target=null,preset='pending'){
   q('.dues-issue span').textContent=tr('Emitir / mantener carnet de esta temporada','Emet / mantén el carnet d’aquesta temporada');
   issue.checked=effectiveIssued(p);
   submit.textContent=tr('Guardar cuota y carnet','Desa la quota i el carnet');back.textContent=tr('Volver','Torna');history.textContent=tr('Ver historial','Mostra l’historial');
+  if(y===2026){
+   st.value='exempt';st.disabled=true;amount.value='0';
+   if(p.priorStatus&&p.priorStatus!=='exempt')q('.membership').textContent+=tr(' · Registro anterior en el historial. Guardar sustituirá su estado por exenta.',' · Registre anterior a l’historial. Desar canviarà l’estat a exempta.');
+  }
+  if(seasonNote(y)){
+   const note=document.createElement('p');note.textContent=seasonNote(y);f.prepend(note);
+   q('.amount span').textContent=tr('Importe (€)','Import (€)');
+  }
   function eligibility(){
+   if(y===2025){
+    amount.readOnly=true;
+    cat.required=st.value!=='exempt';
+    amount.value=!cat.required||!cat.value?'':cat.value==='family-beneficiary'?'5.00':'25.00';
+   }
    paid.disabled=st.value!=='paid';if(paid.disabled)paid.value='';
    if(st.value==='exempt'&&amount.value!==''&&Number(amount.value)!==0)amount.value='';
    amount.disabled=st.value==='exempt';
@@ -650,7 +671,8 @@ function filter(){
   button.setAttribute('aria-pressed',String(button.dataset.group===selected));
   button.querySelector('b').textContent=counts[button.dataset.group];
  }
- $('#groupInfo').textContent=(!counts[selected]?tr('Sin resultados. ','Sense resultats. '):'')+
+ if(groupYear.value==='2026'&&selected!=='inactive'){$('#groupInfo').textContent=seasonNote(2026);return}
+ $('#groupInfo').textContent=(groupYear.value==='2025'?seasonNote(2025)+' · ':'')+(!counts[selected]?tr('Sin resultados. ','Sense resultats. '):'')+
   (selected==='inactive'?tr('Fichas de baja de todas las temporadas.','Fitxes de baixa de totes les temporades.'):
   tr('Las cuotas marcadas como pendientes en ','Les quotes marcades com a pendents el ')+groupYear.value+tr(' se muestran en un apartado separado.',' es mostren en un apartat separat.'));
 }
@@ -663,6 +685,7 @@ function list(rows){
   const state=document.createElement('span');
   const left=p.status==='inactive';
   r.dataset.suspended=String(!left&&!p.active);
+  if(groupYear.value==='2026'){p.feeStatus='exempt';p.report=null}
   r.dataset.group=left?'inactive':p.feeStatus==='pending'?'pending':'current';
   state.textContent=left?statusLabel(p.status)+(p.left?' · '+dateLabel(p.left):'')+(p.active?tr(' · Acceso aún habilitado',' · Accés encara habilitat'):''):p.active?(p.pending?tr('Clave provisional','Clau provisional'):tr('Activo','Actiu')):tr('Suspendido','Suspès');if(!left)state.textContent+=' · '+tr('Cuota ','Quota ')+groupYear.value+' · '+duesLabel(p.feeStatus);
   if(!left&&p.feeStatus==='paid'){
@@ -678,7 +701,7 @@ function list(rows){
   const edit=document.createElement('button');
   edit.type='button';edit.textContent=tr('Editar ficha','Edita la fitxa');
   edit.onclick=()=>editProfile(p.num);r.append(edit);
-  if(!left){
+  if(!left&&groupYear.value!=='2026'){
    const fee=document.createElement('button');
    fee.type='button';fee.className='feeAction';fee.style.background='#874600';
    fee.textContent=p.feeStatus==='pending'?tr('Gestionar cuota pendiente','Gestiona la quota pendent'):tr('Marcar cuota pendiente','Marca la quota pendent');
