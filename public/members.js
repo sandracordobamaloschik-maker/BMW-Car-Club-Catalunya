@@ -32,6 +32,44 @@ function duesLabel(v){return v==='paid'?tr('Al día','Al dia'):v==='pending'?tr(
 const categoryLabel=v=>v==='individual'?tr('Titular · Individual','Titular · Individual'):v==='family-primary'?tr('Titular · Familiar','Titular · Familiar'):v==='family-beneficiary'?tr('Beneficiario · Familiar','Beneficiari · Familiar'):tr('Sin informar','Sense informar');
 const feeAmount=v=>Number.isSafeInteger(v)?new Intl.NumberFormat(lang===2?'ca-ES':'es-ES',{style:'currency',currency:'EUR'}).format(v/100):'—';
 function dateLabel(v){return /^\d{4}-\d{2}-\d{2}$/.test(v||'')?v.split('-').reverse().join('/'):'—'}
+const methodLabel=k=>k==='bizum'?'Bizum':tr('Transferencia','Transferència');
+function paymentPanel(row,s,profile){
+ const cfg=profile.payments;
+ const line=(parent,text)=>{const p=document.createElement('p');p.textContent=text;parent.append(p);return p};
+ if(s.report){
+  line(row,methodLabel(s.report)+' · '+tr('Pago comunicado. Pendiente de verificación por el club. No repitas el pago.','Pagament comunicat. Pendent de verificació pel club. No repeteixis el pagament.'));return;
+ }
+ if(!s.amountCents){line(row,tr('Importe por confirmar. Consulta al club antes de pagar.','Import pendent de confirmar. Consulta el club abans de pagar.'));return}
+ if(!cfg?.iban&&!cfg?.bizum){line(row,tr('El club todavía no ha habilitado el cobro de esta cuota.','El club encara no ha habilitat el cobrament d’aquesta quota.'));return}
+ const concept='BMW '+profile.num+' '+s.year;
+ const box=document.createElement('div');box.style.overflowWrap='anywhere';
+ line(row,tr('Realiza un único pago desde tu banco y avisa al club después.','Fes un únic pagament des del teu banc i avisa el club després.'));
+ for(const k of ['bizum','iban']){
+  if(!cfg[k])continue;
+  const b=document.createElement('button');b.type='button';b.textContent=methodLabel(k);b.style.marginRight='8px';row.append(b);
+  b.onclick=()=>{
+   box.replaceChildren();
+   line(box,tr('Beneficiario · ','Beneficiari · ')+cfg.holder);
+   line(box,(k==='iban'?'IBAN':'Bizum')+' · '+cfg[k]).style.fontWeight='bold';
+   line(box,tr('Concepto · ','Concepte · ')+concept+' · '+feeAmount(s.amountCents));
+   line(box,tr('Verifica el beneficiario en tu banco antes de pagar. Este botón solo envía un aviso.','Verifica el beneficiari al teu banc abans de pagar. Aquest botó només envia un avís.'));
+   const send=document.createElement('button');send.type='button';send.textContent=tr('Ya he pagado por ','Ja he pagat per ')+methodLabel(k);box.append(send);
+   send.onclick=async()=>{
+    if(!confirm(tr('¿Ya has realizado el pago? Avisar al club.','Ja has fet el pagament? Avisa el club.')+' '+concept+' · '+feeAmount(s.amountCents)))return;
+    send.disabled=true;
+    try{
+     await api('member/report',{method:k,year:s.year,version:s.version,configVersion:cfg.version});
+     if(currentProfile===profile)await refresh();
+    }catch(e){
+     if(e===409||e===401)return refresh();
+     line(box,tr('No se pudo confirmar el aviso. Actualiza la página.','No s’ha pogut confirmar l’avís. Actualitza la pàgina.'));
+    }
+   };
+  };
+ }
+ row.append(box);
+}
+
 function renderDetails(profile){
  const fields=profile.fields||{};
  pass.querySelector('small').textContent=tr('Carnet digital','Carnet digital');
@@ -60,7 +98,7 @@ function renderDetails(profile){
  details.append(h,list,note);
  const seasons=Array.isArray(profile.seasons)?profile.seasons:[];
  const section=document.createElement('section');section.className='member-season';
- const sh=document.createElement('h3');sh.textContent=tr('Cuotas y carnets por temporada','Quotes i carnets per temporada');section.append(sh);
+ const sh=document.createElement('h3');sh.textContent=tr('Mis cuotas, pagos y carnets','Les meves quotes, pagaments i carnets');section.append(sh);
  if(!seasons.length){
   const n=document.createElement('p');n.textContent=tr('Todavía no hay cuotas anuales registradas.','Encara no hi ha quotes anuals registrades.');section.append(n);
  }
@@ -69,6 +107,7 @@ function renderDetails(profile){
   heading.textContent=String(s.year)+' · '+categoryLabel(s.category);
   p.textContent=duesLabel(s.status)+' · '+feeAmount(s.amountCents)+(s.paidOn?' · '+tr('Pago: ','Pagament: ')+dateLabel(s.paidOn):'');
   row.append(heading,p);
+  if(s.status==='pending'&&fields.status!=='inactive')paymentPanel(row,s,profile);
   if(s.cardIssued&&fields.status==='active'){
    const button=document.createElement('button');button.type='button';button.textContent=tr('Guardar carnet ','Desa el carnet ')+s.year;
    button.onclick=()=>downloadCard(s.year);row.append(button);
@@ -413,7 +452,43 @@ async function notifyMember(num){
 /* Annual fee ledger. Records are manual accounting information only: no payment is collected. */
 const duesButton=document.createElement('button');
 duesButton.type='button';duesButton.style.background='var(--blue)';duesButton.style.fontWeight='bold';
-function duesButtonLabel(){duesButton.textContent=tr('Gestión de cuotas y carnets','Gestió de quotes i carnets')}
+const methodsButton=document.createElement('button');
+methodsButton.type='button';add.before(methodsButton);
+methodsButton.onclick=async()=>{
+ const token=adminSerial;
+ let cfg;
+ try{cfg=await api('members',{action:'paymentMethods'})}catch(e){if(token===adminSerial)problem(e);return}
+ if(token!==adminSerial||modal.open||management.hidden)return;
+ modal.innerHTML='<h2 id="profileHeading"></h2><form autocomplete="off"><p></p><div class="fields"></div><div class="actions"><div role="alert"></div><button type="submit"></button><button type="button"></button></div></form>';
+ const f=modal.querySelector('form'),submit=f.querySelector('[type=submit]'),close=f.querySelector('[type=button]');
+ modal.querySelector('h2').textContent=methodsButton.textContent;
+ f.querySelector('p').textContent=tr('Introduce solo datos de cobro del club verificados por el banco. Para Bizum, confirma que el número admite cuotas. Deja vacío cada método que quieras desactivar. Los datos se mostrarán a socios con cuotas pendientes.','Introdueix només dades de cobrament del club verificades pel banc. Per a Bizum, confirma que el número admet quotes. Deixa buit cada mètode que vulguis desactivar. Les dades es mostraran als socis amb quotes pendents.');
+ for(const [key,label] of [['holder',tr('Titular de la cuenta','Titular del compte')],['bizum',tr('Bizum · móvil del club (+34)','Bizum · mòbil del club (+34)')],['iban',tr('Transferencia · IBAN español','Transferència · IBAN espanyol')]]){
+  const l=document.createElement('label'),i=document.createElement('input');l.className='wide';l.textContent=label;i.name=key;i.value=cfg[key];i.maxLength=key==='holder'?120:40;l.append(i);f.querySelector('.fields').append(l);
+ }
+ close.textContent=tr('Cerrar','Tanca');close.onclick=()=>modal.close();
+ submit.textContent=tr('Guardar métodos','Desa els mètodes');
+ modal.oncancel=e=>{if(submit.disabled)e.preventDefault()};
+ f.onsubmit=async e=>{
+  e.preventDefault();
+  const data=Object.fromEntries(new FormData(f));
+  if(!confirm(tr('¿Guardar estos datos de cobro para los socios?','Vols desar aquestes dades de cobrament per als socis?')+'\n'+[data.holder,data.bizum,data.iban].join('\n')))return;
+  submit.disabled=close.disabled=true;
+  try{
+   const saved=await api('members',{action:'saveMethods',version:cfg.version,...data});
+   if(token!==adminSerial)return;
+   modal.close();
+   const active=['bizum','iban'].filter(k=>saved[k]).map(methodLabel);
+   $('#report').textContent=active.length?tr('Métodos activos · ','Mètodes actius · ')+active.join(' · '):tr('Cobros desactivados','Cobraments desactivats');
+  }catch(err){
+   if(token!==adminSerial)return;
+   if(err===401)problem(err);
+   else f.querySelector('[role=alert]').textContent=err===400?tr('Revisa el titular, el móvil y el IBAN.','Revisa el titular, el mòbil i l’IBAN.'):tr('No se ha guardado. Cierra y vuelve a abrir.','No s’ha desat. Tanca i torna a obrir.');
+  }finally{submit.disabled=close.disabled=false}
+ };
+ modal.showModal();
+};
+function duesButtonLabel(){methodsButton.textContent=tr('Configurar Bizum y transferencia','Configura Bizum i transferència');duesButton.textContent=tr('Gestión de cuotas y carnets','Gestió de quotes i carnets')}
 duesButtonLabel();add.before(duesButton);
 const duesStyle=document.createElement('style');duesStyle.textContent=`
 #profileDialog .dues-toolbar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px}
@@ -595,6 +670,11 @@ function list(rows){
    state.textContent=(p.status==='active'?tr('Activo · Al corriente','Actiu · Al corrent'):tr('Al corriente','Al corrent'))+tr(' · Cuota ',' · Quota ')+groupYear.value+tr(' pagada',' pagada')+(!p.active?tr(' · Acceso suspendido',' · Accés suspès'):p.pending?tr(' · Clave provisional',' · Clau provisional'):'');
   }
   r.append(state);
+  if(!left&&p.report){
+   const notice=document.createElement('span');
+   notice.textContent=methodLabel(p.report)+' · '+tr('Pago comunicado. Verifica el ingreso antes de marcar la cuota pagada.','Pagament comunicat. Verifica l’ingrés abans de marcar la quota pagada.');
+   notice.style.fontWeight='bold';r.append(notice);
+  }
   const edit=document.createElement('button');
   edit.type='button';edit.textContent=tr('Editar ficha','Edita la fitxa');
   edit.onclick=()=>editProfile(p.num);r.append(edit);

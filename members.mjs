@@ -16,7 +16,7 @@ function database(ctx){
  return (q,...args)=>sql.exec(q,...args).toArray();
 }
 // Member-scoped, read-only projection of the authenticated account.
-function ownProfile(db,row){
+function ownProfile(ctx,db,row){
  const {num,name,expiry}=row;
  const fields={};
  try{
@@ -31,12 +31,46 @@ function ownProfile(db,row){
  }catch{/* Profile unavailable: retain access without claiming membership status. */}
  const seasons=[];
  try{
-  if(hasTable(db,'member_dues'))for(const item of db('SELECT year,status,category,amount_cents,paid_on,issued_at FROM member_dues WHERE num=? ORDER BY year DESC',num)){
-   seasons.push({year:item.year,status:item.status,category:item.category,amountCents:item.amount_cents,paidOn:item.paid_on,cardIssued:!!item.issued_at&&fields.status==='active'&&['paid','exempt'].includes(item.status)&&!!item.category});
+  if(hasTable(db,'member_dues'))for(const item of db('SELECT year,status,category,amount_cents,paid_on,issued_at,version FROM member_dues WHERE num=? ORDER BY year DESC',num)){
+   seasons.push({version:item.version,year:item.year,status:item.status,category:item.category,amountCents:item.amount_cents,paidOn:item.paid_on,cardIssued:!!item.issued_at&&fields.status==='active'&&['paid','exempt'].includes(item.status)&&!!item.category});
   }
  }catch{}
- return {num,name,expiry,fields,seasons};
+ const reports=hasTable(db,'fee_reports')?db('SELECT * FROM fee_reports WHERE num=?',num):[];
+ for(const s of seasons)if(s.status==='pending')s.report=reports.find(r=>r.year===s.year&&r.version===s.version)?.method;
+ const canPay=fields.status!=='inactive'&&seasons.some(s=>s.status==='pending'&&s.amountCents>0&&!s.report);
+ return {num,name,expiry,fields,seasons,payments:canPay?methods(ctx):null};
 }
+function methods(ctx){
+ return ctx.storage.kv.get('paymentMethods')||{version:0,holder:'',bizum:'',iban:''};
+}
+function validIban(v){
+ if(!/^ES[0-9]{22}$/.test(v))return false;
+ let rem=0;
+ for(const d of v.slice(4)+'1428'+v.slice(2,4))rem=(rem*10+Number(d))%97;
+ return rem===1;
+}
+function configure(ctx,data){
+ const prev=methods(ctx);
+ if(data.action==='paymentMethods')return out(prev);
+ if(data.version!==prev.version)return out({},409);
+ if(![data.holder,data.bizum,data.iban].every(x=>typeof x==='string'))return out({},400);
+ const holder=data.holder.trim(),bizum=data.bizum.replace(/\s/g,'').replace(/^\+34/,''),iban=data.iban.replace(/\s/g,'').toUpperCase();
+ if(holder.length>120||((bizum||iban)&&!holder)||(bizum&&!/^[67]\d{8}$/.test(bizum))||(iban&&!validIban(iban)))return out({},400);
+ const next={holder,bizum,iban,version:prev.version+1};
+ ctx.storage.kv.put('paymentMethods',next);
+ return out(next);
+}
+function reportPayment(ctx,db,num,data){
+ const config=methods(ctx);
+ if(!['bizum','iban'].includes(data?.method)||!yearOK(data.year))return out({},400);
+ if(!config[data.method]||config.version!==data.configVersion||readStatus(db,num)==='inactive'||!hasTable(db,'member_dues'))return out({},409);
+ const [due]=db("SELECT * FROM member_dues WHERE num=? AND year=? AND status='pending'",num,data.year);
+ if(!due||!due.amount_cents||due.version!==data.version)return out({},409);
+ db('CREATE TABLE IF NOT EXISTS fee_reports(num TEXT,year INTEGER,version INTEGER,method TEXT,reported INTEGER,PRIMARY KEY(num,year,version))');
+ const result=db('INSERT OR IGNORE INTO fee_reports VALUES(?,?,?,?,?) RETURNING method',num,due.year,due.version,data.method,Date.now());
+ return result.length?out({reported:true}):out({},409);
+}
+
 export async function member(ctx,req,path,data){
  const db=database(ctx);
  const now=Date.now();
@@ -64,7 +98,7 @@ export async function member(ctx,req,path,data){
   const [row]=db('UPDATE members SET session=?,expiry=? WHERE num=? AND secret=? RETURNING num,name,expiry',session,expiry,num,account.secret);
   if(!row)return out({},401);
   ctx.storage.kv.delete(attempts);
-  return out(pending?{pending:true,num,expiry}:ownProfile(db,row),200,token);
+  return out(pending?{pending:true,num,expiry}:ownProfile(ctx,db,row),200,token);
  }
  const token=req.headers.get('Cookie')?.match(/(?:^|; *)__Host-bmw-member=([a-f0-9]{32})(?:;|$)/)?.[1];
  if(!token)return out({},401,'');
@@ -86,10 +120,11 @@ export async function member(ctx,req,path,data){
   try{replacement=deriveScrypt(pw,random())}catch{return out({},503)}
   const next=random(),nextSession=await digest(next);
   const [updated]=db('UPDATE members SET secret=?,session=?,expiry=? WHERE session=? AND secret=? AND expiry>? RETURNING num,name,expiry',replacement,nextSession,Date.now()+life*1000,session,secret,Date.now());
-  return updated?out(ownProfile(db,updated),200,next):out({},401);
+  return updated?out(ownProfile(ctx,db,updated),200,next):out({},401);
  }
+ if(path==='/api/member/report'&&req.method==='POST')return pending?out({},403):reportPayment(ctx,db,num,data);
  if(path!=='/api/member/me'||req.method!=='GET')return out({},404);
- return out(pending?{pending:true,num,expiry}:ownProfile(db,row));
+ return out(pending?{pending:true,num,expiry}:ownProfile(ctx,db,row));
 }
 const bytes=s=>new TextEncoder().encode(s);
 const temporary=(num,key)=>digest(num+'|'+normalize(key).replace(/[ -]/g,'').toLowerCase());
@@ -198,10 +233,12 @@ export async function manage(ctx,req,data,session){
   if(year&&!yearOK(year))return out({},400);
   const fees=year&&hasTable(db,'member_dues');
   const fee=fees?'(SELECT d.status FROM member_dues d WHERE d.num=m.num AND d.year=?)':'NULL';
-  return out(db(`SELECT m.num,name,${fee} AS feeStatus,${extra},secret IS NOT NULL AS active,(secret NOT LIKE 'pb1:%' AND secret NOT LIKE 'sc1:%') AS pending,version FROM members m ${join} ORDER BY name COLLATE NOCASE,m.num`,...(fees?[year]:[])));
+  const report=fees&&hasTable(db,'fee_reports')?"(SELECT r.method FROM fee_reports r JOIN member_dues d USING(num,year,version) WHERE r.num=m.num AND r.year=? AND d.status='pending')":'NULL';
+  return out(db(`SELECT m.num,name,${report} AS report,${fee} AS feeStatus,${extra},secret IS NOT NULL AS active,(secret NOT LIKE 'pb1:%' AND secret NOT LIKE 'sc1:%') AS pending,version FROM members m ${join} ORDER BY name COLLATE NOCASE,m.num`,...(report!=='NULL'?[year]:[]),...(fees?[year]:[])));
  }
  const num=normalize(data?.num),name=typeof data?.name==='string'?data.name.trim():'';
  const action=data?.action;
+ if(['paymentMethods','saveMethods'].includes(action))return configure(ctx,data);
  if(['duesList','duesHistory','duesSave'].includes(action))return manageDues(ctx,db,data,session);
  if(['profile','edit','leave'].includes(action)){
   if(!/^[A-Z0-9-]{1,24}$/.test(num))return out({},400);
