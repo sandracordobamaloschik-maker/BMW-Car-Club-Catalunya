@@ -184,7 +184,11 @@ export async function manage(ctx,req,data,session){
  if(req.method==='GET'){
   const extra=hasTable(db,'member_profiles')?`json_extract(p.detail,'$.status') AS status,json_extract(p.detail,'$.left') AS "left"`:'NULL AS status,NULL AS "left"';
   const join=hasTable(db,'member_profiles')?'LEFT JOIN member_profiles p ON p.num=m.num':'';
-  return out(db(`SELECT m.num,name,${extra},secret IS NOT NULL AS active,(secret NOT LIKE 'pb1:%' AND secret NOT LIKE 'sc1:%') AS pending,version FROM members m ${join} ORDER BY name COLLATE NOCASE,m.num`));
+  const year=Number(new URL(req.url).searchParams.get('year'));
+  if(year&&!yearOK(year))return out({},400);
+  const fees=year&&hasTable(db,'member_dues');
+  const fee=fees?'(SELECT d.status FROM member_dues d WHERE d.num=m.num AND d.year=?)':'NULL';
+  return out(db(`SELECT m.num,name,${fee} AS feeStatus,${extra},secret IS NOT NULL AS active,(secret NOT LIKE 'pb1:%' AND secret NOT LIKE 'sc1:%') AS pending,version FROM members m ${join} ORDER BY name COLLATE NOCASE,m.num`,...(fees?[year]:[])));
  }
  const num=normalize(data?.num),name=typeof data?.name==='string'?data.name.trim():'';
  const action=data?.action;

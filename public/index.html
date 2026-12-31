@@ -111,6 +111,18 @@ header{height:auto;min-height:74px;padding:12px 4%;gap:4px}
 .pass{background:linear-gradient(115deg,#101115,#11276d);color:white;padding:32px;margin-top:22px;overflow-wrap:anywhere;border-bottom:5px solid var(--sky)}
 #management summary{margin-bottom:20px}
 #records>div,#issued{padding:18px;background:#f1f3f6;margin:10px 0;overflow-wrap:anywhere}
+#memberGroups{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:18px}
+#admin #memberGroups button{--tone:var(--blue);display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;gap:8px;margin:0;padding:13px;font-weight:bold;text-align:left;background:white;color:var(--tone);border:2px solid currentColor;border-radius:6px}
+#admin #memberGroups [data-group=inactive]{--tone:#b31229}
+#admin #memberGroups [data-group=pending]{--tone:#874600}
+#admin #memberGroups [aria-pressed=true]{background:var(--tone);border-color:var(--tone);color:white}
+#memberGroups b{font-size:26px}
+#admin #groupInfo{font-size:15px;margin:12px 0}
+#records>[data-group=inactive]{background:#fff0f1;border:1px solid #ecabb4;border-left:7px solid #bf102d;color:#890e21}
+#records>[data-group=inactive] span{background:#b31229;color:white;width:fit-content;padding:6px 12px;border-radius:4px;font-weight:bold}
+#records>[data-group=pending]{background:#fff6e2;border-left:7px solid #d27b00}
+#records>[data-group=pending] span{color:#783d00;font-weight:bold}
+@media(max-width:620px){#memberGroups{grid-template-columns:1fr}#admin #memberGroups button{flex-direction:row;align-items:center;padding:8px 14px}#memberGroups b{font-size:21px}}
 #records strong,#records span{display:block;margin-bottom:12px}
 #admin #records button:last-child,#admin #forget{background:#14171c}
 #admin #issuedKey{font:14px monospace}
@@ -204,7 +216,14 @@ header{height:auto;min-height:74px;padding:12px 4%;gap:4px}
 <button id="forget" data-ca="Amaga la clau">Ocultar clave</button></div>
 <p id="report" role="status"></p>
 <label><span data-ca="Cerca per nom o número">Buscar por nombre o número</span><input type="search" id="filter"></label>
-<label><span data-ca="Filtra els socis">Filtrar socios</span><select id="memberFilter"><option value="" data-ca="Tots">Todos</option><option value="current" data-ca="Sense baixa">Sin baja</option><option value="inactive" data-ca="Baixes">Bajas</option><option value="disabled" data-ca="Accés suspès sense baixa">Acceso suspendido sin baja</option></select></label>
+<label><span data-ca="Temporada de quota">Temporada de cuota</span><select id="groupYear"></select></label>
+<label style="display:flex;align-items:center;gap:8px"><input type="checkbox" style="width:auto;margin:0" id="onlySuspended"><span data-ca="Només accessos suspesos sense baixa">Solo accesos suspendidos sin baja</span></label>
+<div id="memberGroups" role="group" aria-label="Socios / Socis">
+<button type="button" data-group="current" aria-pressed="true"><span data-ca="Socis d’alta">Socios de alta</span><b></b></button>
+<button type="button" data-group="inactive" aria-pressed="false"><span data-ca="Socis de baixa">Socios de baja</span><b></b></button>
+<button type="button" data-group="pending" aria-pressed="false"><span data-ca="Socis amb quota pendent">Socios con cuota pendiente</span><b></b></button>
+</div>
+<p id="groupInfo" role="status"></p>
 <button id="refreshList" data-ca="Actualitza la llista">Actualizar lista</button>
 <div id="records"></div></details>
 <form id="editor" hidden>
@@ -279,7 +298,7 @@ document.querySelectorAll('.languages button').forEach(b=>b.onclick=()=>{
 onhashchange=()=>{render();$('main').focus({preventScroll:true});scrollTo(0,0)};
 document.addEventListener('click',e=>{if(e.target.closest('a')?.hash==='#inicio')scrollTo(0,0)});
 render();
-</script><script src="/admin.js?v=3"></script><script src="/members.js?v=4"></script><script>
+</script><script src="/admin.js?v=3"></script><script src="/members.js?v=5"></script><script>
 (()=>{
  const editor=$('#editor'),group=$('#management'),tools=$('#adminTools');
  function select(members){

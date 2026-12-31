@@ -434,7 +434,7 @@ function openDues(){
  let seq=0,rows=[],loadedYear=0,saving=false;
  function alive(){return token===adminSerial&&modal.open&&!management.hidden&&!$('#admin').hidden&&!$('#editor').hidden&&modal.querySelector('[data-dues]')===root}
  modal.querySelector('h2').textContent=tr('Gestión de cuotas y carnets','Gestió de quotes i carnets');
- find('.yearLabel span').textContent=tr('Temporada','Temporada');year.value=String(new Date().getFullYear());
+ find('.yearLabel span').textContent=tr('Temporada','Temporada');year.value=groupYear.value;
  find('.searchLabel span').textContent=tr('Buscar socio','Cerca soci');
  find('.statusLabel span').textContent=tr('Estado de cuota','Estat de quota');
  for(const [v,t] of [['all',tr('Todos','Tots')],['',tr('Sin registrar','Sense registrar')],['paid',duesLabel('paid')],['pending',duesLabel('pending')],['exempt',duesLabel('exempt')]])status.add(new Option(t,v));
@@ -510,7 +510,7 @@ function openDues(){
    saving=true;submit.disabled=back.disabled=true;alert.textContent='';
    try{
     const result=await api('members',{action:'duesSave',num:p.num,year:y,status:st.value,category:cat.value,amountCents:cents,paidOn:paid.disabled?'':paid.value,issueCard:!issue.disabled&&issue.checked,version:p.version});
-    if(alive()){Object.assign(p,result);showList();alert.textContent=tr('Cuota y carnet guardados.','Quota i carnet desats.')}
+    if(alive()){Object.assign(p,result);showList();reload();alert.textContent=tr('Cuota y carnet guardados.','Quota i carnet desats.')}
    }catch(err){
     if(!alive())return;
     if(err===401)problem(err);else alert.textContent=err===409?tr('Otro cambio modificó esta ficha. Vuelve y actualiza antes de guardar.','Un altre canvi ha modificat aquesta fitxa. Torna i actualitza abans de desar.'):tr('No se guardó. Revisa estado, modalidad, importe y fecha.','No s’ha desat. Revisa estat, modalitat, import i data.');
@@ -525,16 +525,34 @@ duesButton.onclick=openDues;
 
 function clearAdmin(){
  if(modal.open)modal.close();
- adminSerial++;clearKey();add.reset();$('#records').replaceChildren();$('#filter').value='';$('#report').textContent='';
+ selected='current';$('#onlySuspended').checked=false;groupYear.value=thisYear;adminSerial++;clearKey();add.reset();$('#records').replaceChildren();$('#filter').value='';filter();$('#report').textContent='';
 }
 function confirmLeave(p){
  return confirm(tr('¿Dar de baja a ','Vols donar de baixa ')+p.num+' · '+p.name+'?\n'+tr('Se cerrará su sesión y se retirarán el acceso y los carnets digitales. Se conservarán la ficha y las cuotas.','Es tancarà la sessió i es retiraran l’accés i els carnets digitals. Es conservaran la fitxa i les quotes.'));
 }
-$('#memberFilter').onchange=filter;
+const groupYear=$('#groupYear'),groups=[...document.querySelectorAll('#memberGroups button')];
+const thisYear=new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Europe/Madrid'}).format(new Date());
+for(let y=2000;y<=2100;y++)groupYear.add(new Option(String(y),String(y)));
+groupYear.value=thisYear;
+let selected='current',requestId=0;
+groupYear.onchange=reload;
+$('#onlySuspended').onchange=filter;
+for(const button of groups)button.onclick=()=>{selected=button.dataset.group;filter()};
 function filter(){
- const mode=$('#memberFilter').value;
  const q=$('#filter').value.toLowerCase().trim();
- for(const r of $('#records').children)r.hidden=(mode&&!r.dataset.modes.split(" ").includes(mode))||!r.firstChild.textContent.toLowerCase().includes(q);
+ const counts={current:0,inactive:0,pending:0};
+ for(const r of $('#records').children){
+  const matches=(!$('#onlySuspended').checked||r.dataset.suspended==='true')&&r.firstChild.textContent.toLowerCase().includes(q);
+  if(matches)counts[r.dataset.group]++;
+  r.hidden=!matches||r.dataset.group!==selected;
+ }
+ for(const button of groups){
+  button.setAttribute('aria-pressed',String(button.dataset.group===selected));
+  button.querySelector('b').textContent=counts[button.dataset.group];
+ }
+ $('#groupInfo').textContent=(!counts[selected]?tr('Sin resultados. ','Sense resultats. '):'')+
+  (selected==='inactive'?tr('Fichas de baja de todas las temporadas.','Fitxes de baixa de totes les temporades.'):
+  tr('Las cuotas marcadas como pendientes en ','Les quotes marcades com a pendents el ')+groupYear.value+tr(' se muestran en un apartado separado.',' es mostren en un apartat separat.'));
 }
 $('#filter').oninput=filter;
 function list(rows){
@@ -544,8 +562,10 @@ function list(rows){
   label.textContent=p.num+' · '+p.name;r.append(label);
   const state=document.createElement('span');
   const left=p.status==='inactive';
-  r.dataset.modes=left?'inactive':p.active?'current':'current disabled';
-  state.textContent=left?statusLabel(p.status)+(p.left?' · '+dateLabel(p.left):'')+(p.active?tr(' · Acceso aún habilitado',' · Accés encara habilitat'):''):p.active?(p.pending?tr('Clave provisional','Clau provisional'):tr('Activo','Actiu')):tr('Suspendido','Suspès');r.append(state);
+  r.dataset.suspended=String(!left&&!p.active);
+  r.dataset.group=left?'inactive':p.feeStatus==='pending'?'pending':'current';
+  state.textContent=left?statusLabel(p.status)+(p.left?' · '+dateLabel(p.left):'')+(p.active?tr(' · Acceso aún habilitado',' · Accés encara habilitat'):''):p.active?(p.pending?tr('Clave provisional','Clau provisional'):tr('Activo','Actiu')):tr('Suspendido','Suspès');if(!left)state.textContent+=' · '+tr('Cuota ','Quota ')+groupYear.value+' · '+duesLabel(p.feeStatus);
+  r.append(state);
   const edit=document.createElement('button');
   edit.type='button';edit.textContent=tr('Editar ficha','Edita la fitxa');
   edit.onclick=()=>editProfile(p.num);r.append(edit);
@@ -579,9 +599,12 @@ function problem(e){
  else msg('#report','No se pudo completar la operación. Actualiza la lista.','No s’ha pogut completar l’operació. Actualitza la llista.');
 }
 async function reload(){
- const n=adminSerial;
- try{const rows=await api('members');if(n===adminSerial)list(rows)}
- catch(e){if(n===adminSerial)problem(e)}
+ const n=adminSerial,id=++requestId;
+ const valid=()=>n===adminSerial&&id===requestId;
+ $('#records').replaceChildren();filter();
+ msg('#groupInfo','Cargando…','Carregant…');
+ try{const rows=await api('members?year='+groupYear.value);if(valid())list(rows)}
+ catch(e){if(valid()){filter();problem(e)}}
 }
 let busy=false;
 async function save(data){
@@ -592,6 +615,7 @@ async function save(data){
   const result=await api('members',data);
   if(n!==adminSerial)return;
   clearKey();add.reset();$('#filter').value='';$('#report').textContent='';
+  if(data.action==='add'){selected='current';$('#onlySuspended').checked=false;filter()}
   if(result.key){
    $('#issuedNum').textContent=result.num;$('#issuedKey').value=result.key;
    $('#issued').hidden=false;$('#issuedKey').focus();$('#issuedKey').select();
