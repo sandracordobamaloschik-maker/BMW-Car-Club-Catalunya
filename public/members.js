@@ -426,7 +426,7 @@ const duesStyle=document.createElement('style');duesStyle.textContent=`
 #profileDialog .dues-history{font-size:14px;white-space:pre-line;overflow-wrap:anywhere}
 @media(max-width:500px){#profileDialog .dues-toolbar{grid-template-columns:1fr}}
 `;document.head.append(duesStyle);
-function openDues(){
+function openDues(target=null){
  if(modal.open||management.hidden||$('#admin').hidden||$('#editor').hidden)return;
  const token=adminSerial;
  modal.innerHTML='<small>BMW Car Club Catalunya</small><h2 id="profileHeading"></h2><section data-dues><div class="dues-toolbar"><label class="yearLabel"><span></span><input type="number" min="2000" max="2100" step="1"></label><label class="searchLabel"><span></span><input type="search"></label><label class="statusLabel"><span></span><select></select></label><div><button type="button" class="refreshDues"></button></div></div><p class="dues-summary" role="status"></p><div class="dues-list"></div><div class="dues-edit" hidden></div><p class="dues-note"></p><div class="actions"><div role="alert"></div><button type="button" class="closeDues"></button></div></section>';
@@ -460,11 +460,18 @@ function openDues(){
  async function loadYear(){
   const y=Number(year.value),n=++seq;alert.textContent='';list.replaceChildren();rows=[];summary.textContent=tr('Cargando…','Carregant…');
   if(!Number.isInteger(y)||y<2000||y>2100){alert.textContent=tr('Indica una temporada entre 2000 y 2100.','Indica una temporada entre 2000 i 2100.');summary.textContent='';return}
-  try{const data=await api('members',{action:'duesList',year:y});if(alive()&&n===seq){loadedYear=y;rows=data;render()}}
+  try{const data=await api('members',{action:'duesList',year:y});if(alive()&&n===seq){loadedYear=y;rows=data;render();
+    if(target&&n===1){
+     const record=rows.find(row=>row.num===target.num);
+     if(!record||record.memberStatus==='inactive'||record.status!==(target.feeStatus||'')){
+      alert.textContent=tr('La ficha ha cambiado. Actualiza la lista.','La fitxa ha canviat. Actualitza la llista.');reload();return;
+     }
+     editor(record,true);
+    }}}
   catch(err){if(!alive()||n!==seq)return;if(err===401)problem(err);else{summary.textContent='';alert.textContent=tr('No se pudieron consultar las cuotas.','No s’han pogut consultar les quotes.')}}
  }
  function showList(){edit.hidden=true;edit.replaceChildren();toolbar.hidden=summary.hidden=list.hidden=false;alert.textContent='';render()}
- function editor(p){
+ function editor(p,direct=false){
   if(!alive()||!loadedYear)return;
   toolbar.hidden=summary.hidden=list.hidden=true;edit.hidden=false;alert.textContent='';
   edit.innerHTML='<h3></h3><form autocomplete="off"><div class="fields"><label class="feeStatus"><span></span><select required name="status"></select></label><label class="category"><span></span><select name="category"></select></label><label class="amount"><span></span><input name="amount" type="number" min="0" max="999999.99" step="0.01" inputmode="decimal"></label><label class="paidOn"><span></span><input name="paidOn" type="date"></label></div><p class="membership"></p><label class="dues-issue"><input type="checkbox" name="issue"><span></span></label><div class="actions"><button type="submit"></button><button type="button" class="back"></button><button type="button" class="history"></button></div><div class="dues-history"></div></form>';
@@ -488,7 +495,11 @@ function openDues(){
    issue.disabled=!p.enabled||p.memberStatus!=='active'||!cat.value||!['paid','exempt'].includes(st.value);
    if(issue.disabled)issue.checked=false;
   }
-  st.onchange=cat.onchange=eligibility;eligibility();
+  if(direct&&p.status!=='pending'){
+   if(p.status)q('.membership').textContent+=' · '+tr('Cuota actual: ','Quota actual: ')+duesLabel(p.status);
+   st.value='pending';
+  }
+  st.onchange=()=>{if(st.value===p.status){paid.value=p.paidOn||'';issue.checked=effectiveIssued(p)}eligibility()};cat.onchange=eligibility;eligibility();
   back.onclick=()=>{if(!saving)showList()};
   history.onclick=async()=>{
    history.disabled=true;const box=q('.dues-history');box.textContent=tr('Cargando historial…','Carregant l’historial…');
@@ -507,10 +518,18 @@ function openDues(){
    const value=amount.value.trim();let cents=value===''?null:Math.round(Number(value)*100);
    if(value!==''&&(!Number.isFinite(Number(value))||!Number.isSafeInteger(cents)||cents<0||cents>99999999)){alert.textContent=tr('Revisa el importe.','Revisa l’import.');return}
    if(st.value==='exempt')cents=null;
+   if(st.value==='pending'&&p.status&&p.status!=='pending'&&!confirm(p.num+' · '+p.name+' · '+y+'\n'+tr('¿Cambiar la cuota de «'+duesLabel(p.status)+'» a pendiente? Se retirará el carnet de esta temporada si está emitido.','Vols canviar la quota de «'+duesLabel(p.status)+'» a pendent? Es retirarà el carnet de la temporada si està emès.')))return;
    saving=true;submit.disabled=back.disabled=true;alert.textContent='';
    try{
     const result=await api('members',{action:'duesSave',num:p.num,year:y,status:st.value,category:cat.value,amountCents:cents,paidOn:paid.disabled?'':paid.value,issueCard:!issue.disabled&&issue.checked,version:p.version});
-    if(alive()){Object.assign(p,result);showList();reload();alert.textContent=tr('Cuota y carnet guardados.','Quota i carnet desats.')}
+    if(alive()){Object.assign(p,result);
+     if(direct){
+      modal.close();
+      selected=result.status==='pending'?'pending':'current';
+      $('#report').textContent=p.num+' · '+p.name+' · '+y+' · '+duesLabel(result.status);
+      reload();return;
+     }
+     showList();reload();alert.textContent=tr('Cuota y carnet guardados.','Quota i carnet desats.')}
    }catch(err){
     if(!alive())return;
     if(err===401)problem(err);else alert.textContent=err===409?tr('Otro cambio modificó esta ficha. Vuelve y actualiza antes de guardar.','Un altre canvi ha modificat aquesta fitxa. Torna i actualitza abans de desar.'):tr('No se guardó. Revisa estado, modalidad, importe y fecha.','No s’ha desat. Revisa estat, modalitat, import i data.');
@@ -521,7 +540,7 @@ function openDues(){
  find('.closeDues').onclick=()=>{if(!saving)modal.close()};modal.oncancel=e=>{if(saving)e.preventDefault()};
  modal.showModal();loadYear();
 }
-duesButton.onclick=openDues;
+duesButton.onclick=()=>openDues();
 
 function clearAdmin(){
  if(modal.open)modal.close();
@@ -569,6 +588,12 @@ function list(rows){
   const edit=document.createElement('button');
   edit.type='button';edit.textContent=tr('Editar ficha','Edita la fitxa');
   edit.onclick=()=>editProfile(p.num);r.append(edit);
+  if(!left){
+   const fee=document.createElement('button');
+   fee.type='button';fee.className='feeAction';fee.style.background='#874600';
+   fee.textContent=p.feeStatus==='pending'?tr('Gestionar cuota pendiente','Gestiona la quota pendent'):tr('Marcar cuota pendiente','Marca la quota pendent');
+   fee.onclick=()=>openDues(p);r.append(fee);
+  }
   const notify=document.createElement('button');notify.type='button';notify.textContent=tr('Notificar socio','Notifica el soci');
   notify.onclick=()=>notifyMember(p.num);r.append(notify);
   function action(text,op){
