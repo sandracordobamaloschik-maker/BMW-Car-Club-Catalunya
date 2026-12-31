@@ -353,12 +353,21 @@ function gmailDraft(email,subject,body=null){
  return 'https://mail.google.com/mail/?view=cm&fs=1&to='+encodeURIComponent(email)+'&su='+encodeURIComponent(subject)+(body===null?'':'&body='+encodeURIComponent(body));
 }
 
-async function notifyMember(num){
+async function notifyMember(num,year=null){
  const n=adminSerial;
  if(modal.open||management.hidden||$('#admin').hidden||$('#editor').hidden)return;
  let p;
- try{p=await api('members',{action:'profile',num})}catch(e){if(n===adminSerial)problem(e);return}
+ try{p=await api('members',year?{action:'feeReminder',num,year}:{action:'profile',num})}catch(e){if(n===adminSerial)problem(e);return}
  if(n!==adminSerial||management.hidden||$('#admin').hidden||$('#editor').hidden||modal.open)return;
+ if(year&&p.blocked){
+  const reason={
+   amount:tr('Revisa el importe y la modalidad de la cuota.','Revisa l’import i la modalitat de la quota.'),
+   methods:tr('Activa Bizum o transferencia antes de enviar el aviso.','Activa Bizum o transferència abans d’enviar l’avís.'),
+   reported:tr('El socio ya ha comunicado el pago. Comprueba el ingreso.','El soci ja ha comunicat el pagament. Comprova l’ingrés.'),
+   status:tr('La cuota ya no está pendiente o el socio no tiene acceso.','La quota ja no està pendent o el soci no té accés.')
+  }[p.blocked];
+  $('#report').textContent=reason;window.alert(reason);await reload();return;
+ }
  const phone=contactPhone(p.fields?.phone),email=contactEmail(p.fields?.email);
  modal.innerHTML='<small>BMW Car Club Catalunya</small><h2 id="profileHeading"></h2><form autocomplete="off"><p class="recipient"></p><div class="fields"><label class="wide email"><span></span><input readonly type="text"></label><label class="wide phone"><span></span><input readonly type="text"></label><label class="wide subject"><span></span><input type="text" maxlength="120"></label><label class="wide body"><span></span><textarea rows="7" maxlength="1000" required></textarea></label></div><p class="note"></p><fieldset class="wide credentials" hidden><legend></legend><label class="choice"><input class="include" type="checkbox"><span></span></label><div class="credentialFields"><p class="loginDetails"></p><label><span class="keyLabel"></span><input class="key" type="password" autocomplete="off" maxlength="64"></label><p class="keyHint"></p><button type="button" class="copyAccess"></button><button type="button" class="renewAccess"></button><textarea class="fallbackCopy" rows="9" readonly hidden></textarea></div></fieldset><div class="actions"><div role="alert"></div><button type="button" class="whatsapp"></button><button type="button" class="mail"></button><button type="button" class="gmail"></button><button type="button" class="cancel"></button></div></form>';
  const f=modal.querySelector('form'),find=s=>f.querySelector(s);
@@ -381,6 +390,43 @@ async function notifyMember(num){
  const credentials=find('.credentials'),group=find('.credentialFields'),include=find('.include'),keyInput=find('.key'),copy=find('.copyAccess'),renew=find('.renewAccess'),fallback=find('.fallbackCopy');
  const pending=!!p.active&&!!p.pending&&p.fields?.status!=='inactive';
  const accessUrl=new URL('#socios',window.location.origin).href;
+ if(year){
+  modal.querySelector('h2').textContent=tr('Notificar cuota pendiente','Notifica la quota pendent');
+  const via=p.channels.map(methodLabel).join(' o ');
+  const total=feeAmount(p.amountCents);
+  subject.value=tr('Cuota pendiente de ','Quota pendent de ')+year+' · BMW Car Club Catalunya';
+  body.value=tr(
+   `Hola, ${p.name}.
+
+Ya puedes abonar tu cuota de ${year} de BMW Car Club Catalunya.
+
+N.º de socio: ${p.num}
+Importe pendiente: ${total}
+Forma de pago: ${via}
+
+Consulta los datos de pago en tu área privada:
+${accessUrl}
+
+Después de pagar desde tu banco, pulsa «Ya he pagado» en el área privada. Si ya has pagado, no repitas el pago.
+
+¡Gracias!
+BMW Car Club Catalunya`,
+   `Hola, ${p.name}.
+
+Ja pots abonar la quota de ${year} de BMW Car Club Catalunya.
+
+Núm. de soci: ${p.num}
+Import pendent: ${total}
+Forma de pagament: ${via}
+
+Consulta les dades de pagament a la teva àrea privada:
+${accessUrl}
+
+Després de pagar des del banc, prem «Ja he pagat» a l’àrea privada. Si ja has pagat, no repeteixis el pagament.
+
+Gràcies!
+BMW Car Club Catalunya`);
+ }
  credentials.hidden=!pending;include.checked=pending;
  find('.credentials legend').textContent=tr('Datos de acceso inicial','Dades d’accés inicial');
  find('.choice span').textContent=tr('Incluir usuario y clave provisional','Inclou usuari i clau provisional');
@@ -712,6 +758,13 @@ function list(rows){
     paid.textContent=tr('Marcar cuota pagada','Marca la quota pagada');
     paid.onclick=()=>openDues(p,'paid');r.append(paid);
    }
+  }
+  if(!left&&p.active&&p.feeStatus==='pending'&&!p.report){
+   const reminder=document.createElement('button');
+   const season=Number(groupYear.value);
+   reminder.type='button';reminder.className='feeReminder';reminder.style.background='#99410b';
+   reminder.textContent=tr('Notificar cuota pendiente','Notifica la quota pendent');
+   reminder.onclick=()=>notifyMember(p.num,season);r.append(reminder);
   }
   const notify=document.createElement('button');notify.type='button';notify.textContent=tr('Notificar socio','Notifica el soci');
   notify.onclick=()=>notifyMember(p.num);r.append(notify);

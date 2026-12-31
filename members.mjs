@@ -251,11 +251,24 @@ export async function manage(ctx,req,data,session){
  const action=data?.action;
  if(['paymentMethods','saveMethods'].includes(action))return configure(ctx,data);
  if(['duesList','duesHistory','duesSave'].includes(action))return manageDues(ctx,db,data,session);
- if(['profile','edit','leave'].includes(action)){
+ if(['profile','edit','leave','feeReminder'].includes(action)){
   if(!/^[A-Z0-9-]{1,24}$/.test(num))return out({},400);
   db('CREATE TABLE IF NOT EXISTS member_profiles (num TEXT PRIMARY KEY, detail TEXT NOT NULL)');
   const [row]=db(`SELECT m.name,m.version,m.secret IS NOT NULL AS active,(m.secret NOT LIKE 'pb1:%' AND m.secret NOT LIKE 'sc1:%') AS pending,p.detail FROM members m LEFT JOIN member_profiles p ON p.num=m.num WHERE m.num=?`,num);
   if(!row)return out({},404);
+  if(action==='feeReminder'){
+   const {year}=data;
+   const fields=JSON.parse(row.detail||'{}');
+   if(!yearOK(year)||!row.active||fields.status==='inactive'||!hasTable(db,'member_dues'))return out({blocked:'status'});
+   const fee=seasonView(year,annualRow(db('SELECT * FROM member_dues WHERE num=? AND year=?',num,year)[0]));
+   if(fee.status!=='pending')return out({blocked:'status'});
+   if(hasTable(db,'fee_reports')&&db('SELECT 1 FROM fee_reports WHERE num=? AND year=? AND version=?',num,year,fee.version).length)return out({blocked:'reported'});
+   if(!fee.amountCents)return out({blocked:'amount'});
+   const cfg=methods(ctx);
+   const channels=['bizum','iban'].filter(k=>cfg[k]);
+   if(!channels.length)return out({blocked:'methods'});
+   return out({num,name:row.name,fields:{phone:fields.phone,email:fields.email},channels,amountCents:fee.amountCents,year});
+  }
   if(action==='profile')return out({num,name:row.name,version:row.version,active:!!row.active,pending:!!row.pending,fields:JSON.parse(row.detail||'{}')});
   if(row.version!==data.version)return out({},409);
   const previous=JSON.parse(row.detail||'{}');
