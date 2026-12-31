@@ -135,7 +135,7 @@ function manageDues(ctx,db,data,session){
   return out(db('SELECT num,name,secret IS NOT NULL AS enabled FROM members ORDER BY name COLLATE NOCASE,num').map(m=>({num:m.num,name:m.name,enabled:!!m.enabled,memberStatus:readStatus(db,m.num),...annualRow(byNum.get(m.num))})));
  }
  if(!/^[A-Z0-9-]{1,24}$/.test(num))return out({},400);
- const [m]=db('SELECT num,secret IS NOT NULL AS enabled FROM members WHERE num=?',num);
+ const [m]=db('SELECT num,version,secret IS NOT NULL AS enabled FROM members WHERE num=?',num);
  if(!m)return out({},404);
  if(action==='duesHistory'){
   if(!hasTable(db,'member_dues_history'))return out([]);
@@ -146,12 +146,22 @@ function manageDues(ctx,db,data,session){
   !(amountCents===null||(Number.isSafeInteger(amountCents)&&amountCents>=0&&amountCents<=99999999))||
   !realDate(paidOn)||(paidOn&&status!=='paid')||(status==='exempt'&&amountCents!==null&&amountCents!==0)||
   typeof issueCard!=='boolean'||!Number.isSafeInteger(version)||version<0)return out({},400);
- if(issueCard&&(!m.enabled||readStatus(db,num)!=='active'||!categories.includes(category)||!['paid','exempt'].includes(status)))return out({},400);
+ const markPaid=data.markPaid===true;
+ const currentStatus=readStatus(db,num);
+ if(markPaid&&(status!=='paid'||currentStatus==='inactive'||data.memberVersion!==m.version))return out({},409);
+ if(issueCard&&(!m.enabled||(!markPaid&&currentStatus!=='active')||!categories.includes(category)||!['paid','exempt'].includes(status)))return out({},400);
  const before=annualRow(exists?db('SELECT * FROM member_dues WHERE num=? AND year=?',num,year)[0]:undefined);
  if(before.version!==version)return out({},409);
  const now=Date.now();
  const after={status,category,amountCents,paidOn,issuedAt:issueCard?(before.issuedAt||now):null,version:version+1};
  ctx.storage.transactionSync(()=>{
+  if(markPaid&&!currentStatus){
+   db('CREATE TABLE IF NOT EXISTS member_profiles (num TEXT PRIMARY KEY, detail TEXT NOT NULL)');
+   const fields=JSON.parse(db('SELECT detail FROM member_profiles WHERE num=?',num)[0]?.detail||'{}');
+   fields.status='active';
+   db('INSERT OR REPLACE INTO member_profiles(num,detail) VALUES(?,?)',num,JSON.stringify(fields));
+   db('UPDATE members SET version=version+1 WHERE num=?',num);
+  }
   ledgerTables(db);
   db('INSERT INTO member_dues (num,year,status,category,amount_cents,paid_on,issued_at,updated_at,version) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(num,year) DO UPDATE SET status=excluded.status,category=excluded.category,amount_cents=excluded.amount_cents,paid_on=excluded.paid_on,issued_at=excluded.issued_at,updated_at=excluded.updated_at,version=excluded.version',num,year,status,category,amountCents,paidOn,after.issuedAt,now,after.version);
   db('INSERT INTO member_dues_history(num,year,changed_at,previous,current) VALUES(?,?,?,?,?)',num,year,now,JSON.stringify(before),JSON.stringify(after));
